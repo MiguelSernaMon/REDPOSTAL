@@ -34,6 +34,7 @@
   $('mx').onclick = closeModal;
   $('modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+  const ask = o => new Promise(res => uiDialog(o, res));
   const formData = f => Object.fromEntries(new FormData(f).entries());
 
   function rangeBar(extra = '') {
@@ -253,7 +254,10 @@
       <div class="actions"><button class="btn sm danger" id="delI">Eliminar inspección</button><button class="btn sm sec" id="clI">Cerrar</button></div>`);
     b.querySelector('#clI').onclick = closeModal;
     b.querySelector('#delI').onclick = async () => {
-      if (!confirm('¿Eliminar esta inspección? El mensajero podrá diligenciarla de nuevo ese día si es hoy. Esta acción no se puede deshacer.')) return;
+      const ok = await ask({ tone: 'danger', icon: '🗑', title: '¿Eliminar esta inspección?',
+        message: `${i.full_name} · ${fF(i.fecha)}\nSi es de hoy, el mensajero podrá diligenciarla de nuevo. Esta acción no se puede deshacer.`,
+        cancelText: 'Cancelar', confirmText: 'Sí, eliminar' });
+      if (!ok) return;
       await api('DELETE', '/api/admin/inspecciones/' + id); closeModal(); toast('Inspección eliminada'); after && after();
     };
   }
@@ -369,12 +373,19 @@
     };
     if (!isNew) {
       b.querySelector('#pwU').onclick = async () => {
-        const p = prompt(`Nueva contraseña para ${u.full_name} (mín. 6 caracteres):`);
+        const p = await ask({ tone: 'info', icon: '🔑', title: 'Restablecer contraseña',
+          message: `Escribe la nueva contraseña para ${u.full_name} y compártela con él. Se cerrarán sus sesiones abiertas.`,
+          input: { label: 'Nueva contraseña (mín. 6 caracteres)', type: 'text', placeholder: 'Ej: moto2026' },
+          validate: v => v.length < 6 ? 'Debe tener al menos 6 caracteres' : '',
+          confirmText: 'Guardar contraseña' });
         if (!p) return;
         try { await api('POST', `/api/admin/mensajeros/${u.id}/password`, { password: p }); toast('Contraseña restablecida. Se cerró su sesión en otros dispositivos.', 4000); } catch (er) { toast(er.message); }
       };
       b.querySelector('#delU').onclick = async () => {
-        if (!confirm(`¿Borrar a ${u.full_name}?\n\nSi tiene inspecciones registradas, se conservará su historial (soporte legal) pero el usuario dejará de existir y no podrá ingresar.`)) return;
+        const ok = await ask({ tone: 'danger', icon: '🗑', title: `¿Borrar a ${u.full_name}?`,
+          message: 'Ya no podrá ingresar. Si tiene inspecciones registradas, su historial se conserva como soporte legal.',
+          cancelText: 'Cancelar', confirmText: 'Sí, borrar' });
+        if (!ok) return;
         try {
           const r = await api('DELETE', '/api/admin/mensajeros/' + u.id);
           USERS_CACHE = null; closeModal();
