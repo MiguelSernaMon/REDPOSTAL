@@ -1,0 +1,179 @@
+'use strict';
+const { Pool, types } = require('pg');
+const bcrypt = require('bcryptjs');
+
+// DATE -> string 'YYYY-MM-DD' (evita desfases de zona horaria en JS)
+types.setTypeParser(1082, v => v);
+// BIGINT/COUNT -> number
+types.setTypeParser(20, v => Number(v));
+types.setTypeParser(1700, v => Number(v));
+
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  max: Number(process.env.PG_POOL_MAX || 10),
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 10000,
+  ssl: process.env.PGSSL === 'true' ? { rejectUnauthorized: false } : undefined,
+  options: '-c timezone=America/Bogota',
+});
+pool.on('error', err => console.error('[pg] error inesperado en cliente inactivo', err.message));
+
+const q = (text, params) => pool.query(text, params);
+
+const DEFAULT_SETTINGS = {
+  hora_limite: '08:00',          // hora Colombia
+  dias_laborales: [1, 2, 3, 4, 5, 6], // 0=domingo … 6=sábado
+  usar_festivos: true,           // excluir festivos colombianos
+  dias_no_laborales: [],         // fechas adicionales sin operación
+  dias_aviso_docs: 30,           // aviso de documentos por vencer
+  dias_compromiso_menor: 3,      // plazo por defecto para hallazgos menores
+};
+
+// Migraciones versionadas. Agregue nuevas al final, nunca edite las existentes.
+const MIGRATIONS = [
+  `CREATE TABLE users (
+     id            SERIAL PRIMARY KEY,
+     username      TEXT NOT NULL,
+     password_hash TEXT NOT NULL,
+     role          TEXT NOT NULL CHECK (role IN ('admin','mensajero')),
+     full_name     TEXT NOT NULL,
+     documento     TEXT,
+     telefono      TEXT,
+     area          TEXT,
+     placa         TEXT,
+     marca         TEXT,
+     modelo        TEXT,
+     responsable   TEXT,
+     licencia_vence DATE,
+     soat_vence     DATE,
+     tecno_vence    DATE,
+     active        BOOLEAN NOT NULL DEFAULT TRUE,
+     token_version INTEGER NOT NULL DEFAULT 0,
+     deleted_at    TIMESTAMPTZ,
+     last_login_at TIMESTAMPTZ,
+     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+     updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+   );
+   CREATE UNIQUE INDEX users_username_uq ON users (lower(username)) WHERE deleted_at IS NULL;
+   CREATE INDEX users_role_active_idx ON users (role, active) WHERE deleted_at IS NULL;
+
+   CREATE TABLE inspections (
+     id            BIGSERIAL PRIMARY KEY,
+     user_id       INTEGER NOT NULL REFERENCES users(id),
+     fecha         DATE NOT NULL,
+     hora_local    TEXT NOT NULL,
+     submitted_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+     tarde         BOOLEAN NOT NULL DEFAULT FALSE,
+     full_name     TEXT NOT NULL,
+     area          TEXT,
+     placa         TEXT NOT NULL,
+     marca         TEXT,
+     modelo        TEXT,
+     checks        JSONB NOT NULL,
+     fallas        TEXT[] NOT NULL DEFAULT '{}',
+     criticas      TEXT[] NOT NULL DEFAULT '{}',
+     hallazgo      TEXT,
+     tipo_hallazgo TEXT NOT NULL,
+     resultado     TEXT NOT NULL,
+     alerta        TEXT,
+     observaciones TEXT,
+     responsable   TEXT,
+     client_id     TEXT,
+     CONSTRAINT inspections_user_fecha_uq UNIQUE (user_id, fecha)
+   );
+   CREATE INDEX inspections_fecha_idx ON inspections (fecha);
+   CREATE INDEX inspections_resultado_idx ON inspections (resultado, fecha);
+
+   CREATE TABLE hallazgos (
+     id               BIGSERIAL PRIMARY KEY,
+     inspection_id    BIGINT REFERENCES inspections(id) ON DELETE CASCADE,
+     user_id          INTEGER NOT NULL REFERENCES users(id),
+     fecha            DATE NOT NULL,
+     placa            TEXT,
+     descripcion      TEXT NOT NULL,
+     tipo             TEXT NOT NULL,
+     accion_requerida TEXT,
+     responsable      TEXT,
+     fecha_compromiso DATE,
+     estado           TEXT NOT NULL DEFAULT 'Abierto' CHECK (estado IN ('Abierto','En proceso','Cerrado')),
+     cerrado_at       TIMESTAMPTZ,
+     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+     updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+   );
+   CREATE INDEX hallazgos_estado_idx ON hallazgos (estado, fecha_compromiso);
+   CREATE INDEX hallazgos_user_idx ON hallazgos (user_id);
+
+   CREATE TABLE settings (
+     key   TEXT PRIMARY KEY,
+     value JSONB NOT NULL,
+     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+   );
+
+   CREATE TABLE audit_log (
+     id         BIGSERIAL PRIMARY KEY,
+     user_id    INTEGER,
+     action     TEXT NOT NULL,
+     detail     JSONB,
+     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+   );
+   CREATE INDEX audit_log_created_idx ON audit_log (created_at);`,
+];
+
+async function migrate() {
+  const client = await pool.connect();
+  try {
+    // Bloqueo para que varias réplicas no migren a la vez
+    await client.query('SELECT pg_advisory_lock(727001)');
+    await client.query(`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
+    const { rows } = await client.query('SELECT COALESCE(MAX(version),0) AS v FROM schema_migrations');
+    for (let i = rows[0].v; i < MIGRATIONS.length; i++) {
+      await client.query('BEGIN');
+      try {
+        await client.query(MIGRATIONS[i]);
+        await client.query('INSERT INTO schema_migrations(version) VALUES ($1)', [i + 1]);
+        await client.query('COMMIT');
+        console.log(`[db] migración ${i + 1} aplicada`);
+      } catch (e) {
+        await client.query('ROLLBACK');
+        throw e;
+      }
+    }
+    await client.query(
+      `INSERT INTO settings(key, value) VALUES ('general', $1) ON CONFLICT (key) DO NOTHING`,
+      [JSON.stringify(DEFAULT_SETTINGS)]
+    );
+    // Administrador inicial (solo si no existe ningún admin)
+    const admins = await client.query(`SELECT 1 FROM users WHERE role='admin' AND deleted_at IS NULL LIMIT 1`);
+    if (!admins.rowCount) {
+      const user = process.env.ADMIN_USER || 'ADMIN';
+      const pass = process.env.ADMIN_PASSWORD || 'adminredpostal2025*';
+      await client.query(
+        `INSERT INTO users(username, password_hash, role, full_name) VALUES ($1,$2,'admin','Administrador')`,
+        [user, await bcrypt.hash(pass, 10)]
+      );
+      console.log(`[db] administrador inicial creado: ${user}`);
+    }
+  } finally {
+    await client.query('SELECT pg_advisory_unlock(727001)').catch(() => {});
+    client.release();
+  }
+}
+
+let settingsCache = null, settingsAt = 0;
+async function getSettings() {
+  if (settingsCache && Date.now() - settingsAt < 30000) return settingsCache;
+  const { rows } = await q(`SELECT value FROM settings WHERE key='general'`);
+  settingsCache = { ...DEFAULT_SETTINGS, ...(rows[0] ? rows[0].value : {}) };
+  settingsAt = Date.now();
+  return settingsCache;
+}
+async function saveSettings(value) {
+  await q(`UPDATE settings SET value=$1, updated_at=now() WHERE key='general'`, [JSON.stringify(value)]);
+  settingsCache = null;
+}
+
+const audit = (userId, action, detail) =>
+  q('INSERT INTO audit_log(user_id, action, detail) VALUES ($1,$2,$3)', [userId, action, detail ? JSON.stringify(detail) : null])
+    .catch(e => console.error('[audit]', e.message));
+
+module.exports = { pool, q, migrate, getSettings, saveSettings, audit, DEFAULT_SETTINGS };

@@ -1,0 +1,10 @@
+{
+  "name": "Inspección Preoperacional",
+  "short_name": "Inspección",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f3f5f8",
+  "theme_color": "#1f3a5f",
+  "lang": "es-CO",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}

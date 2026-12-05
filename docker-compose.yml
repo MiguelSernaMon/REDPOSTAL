@@ -1,0 +1,44 @@
+# Opción "Docker Compose" en Coolify: levanta la app + PostgreSQL 16 juntos.
+# En Coolify defina JWT_SECRET y POSTGRES_PASSWORD en la pestaña "Environment Variables".
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://inspeccion:${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD}@db:5432/inspeccion
+      JWT_SECRET: ${JWT_SECRET:?Defina JWT_SECRET}
+      ADMIN_USER: ${ADMIN_USER:-ADMIN}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-adminredpostal2025*}
+      PG_POOL_MAX: ${PG_POOL_MAX:-10}
+      TZ: America/Bogota
+      PORT: 3000
+    expose:
+      - "3000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: inspeccion
+      POSTGRES_USER: inspeccion
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      TZ: America/Bogota
+      PGTZ: America/Bogota
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U inspeccion -d inspeccion"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pgdata:

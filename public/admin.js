@@ -1,0 +1,449 @@
+/* Panel administrativo (JS sin dependencias). */
+(function () {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const main = $('main');
+  let META = null, TAB = 'resumen', refreshTimer = null;
+  const RANGE = { from: '', to: '' };
+  const DIAS = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+
+  // ---------- utilidades ----------
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const h12 = t => { if (!t) return ''; const [h, m] = t.split(':'); return `${(+h % 12) || 12}:${m} ${+h < 12 ? 'a.m.' : 'p.m.'}`; };
+  const MES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+  const fF = f => { if (!f) return '—'; const [y, m, d] = String(f).slice(0, 10).split('-'); return `${+d} ${MES[m - 1]} ${y}`; };
+  const fShort = f => { const [, m, d] = f.split('-'); return `${+d}/${+m}`; };
+  const addDays = (s, n) => { const d = new Date(s + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  const pill = r => `<span class="pill ${r === 'Apto' ? 'p-ok' : r === 'No Apto' ? 'p-bad' : r ? 'p-warn' : 'p-na'}">${esc(r || '—')}</span>`;
+  const pct = v => v == null ? '—' : `${v}%`;
+  const wa = tel => { const d = String(tel || '').replace(/\D/g, ''); return d.length === 10 ? `https://wa.me/57${d}` : d.length > 10 ? `https://wa.me/${d}` : null; };
+  function toast(msg, ms = 3000) {
+    const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t);
+    setTimeout(() => t.remove(), ms);
+  }
+  async function api(method, url, body) {
+    const r = await fetch(url, { method, credentials: 'same-origin', headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+    if (r.status === 401) { location.replace('/login'); throw new Error('Sesión expirada'); }
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `Error ${r.status}`);
+    return j;
+  }
+  const qs = o => Object.entries(o).filter(([, v]) => v !== '' && v != null).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+  function modal(html) { $('mbody').innerHTML = html; $('modal').classList.remove('hidden'); return $('mbody'); }
+  function closeModal() { $('modal').classList.add('hidden'); $('mbody').innerHTML = ''; }
+  $('mx').onclick = closeModal;
+  $('modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+  const formData = f => Object.fromEntries(new FormData(f).entries());
+
+  function rangeBar(extra = '') {
+    return `<div class="bar">
+      <label class="f"><span>Desde</span><input type="date" id="rFrom" value="${RANGE.from}"></label>
+      <label class="f"><span>Hasta</span><input type="date" id="rTo" value="${RANGE.to}"></label>
+      <div class="chips" style="align-self:center">
+        <button class="chip" data-p="0">Hoy</button><button class="chip" data-p="6">7 días</button>
+        <button class="chip" data-p="29">30 días</button><button class="chip" data-p="m">Este mes</button>
+      </div>${extra}<span class="grow"></span></div>`;
+  }
+  function bindRange(reload) {
+    const apply = () => { RANGE.from = $('rFrom').value; RANGE.to = $('rTo').value; reload(); };
+    $('rFrom').onchange = apply; $('rTo').onchange = apply;
+    main.querySelectorAll('[data-p]').forEach(b => b.onclick = () => {
+      const t = META.hoy.date, p = b.dataset.p;
+      RANGE.to = t; RANGE.from = p === 'm' ? t.slice(0, 8) + '01' : addDays(t, -Number(p));
+      $('rFrom').value = RANGE.from; $('rTo').value = RANGE.to; reload();
+    });
+  }
+
+  // ---------- navegación ----------
+  $('tabs').addEventListener('click', e => {
+    const b = e.target.closest('button[data-t]'); if (!b) return;
+    go(b.dataset.t);
+  });
+  function go(t) {
+    TAB = t; location.hash = t;
+    document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
+    clearInterval(refreshTimer);
+    main.innerHTML = '<p class="muted">Cargando…</p>';
+    ({ resumen, alertas, inspecciones, hallazgos, mensajeros, ajustes })[t]().catch(err => { main.innerHTML = `<div class="banner b-bad">${esc(err.message)}</div>`; });
+  }
+  $('outBtn').onclick = async () => { await api('POST', '/api/logout', {}); location.replace('/login'); };
+
+  // =====================================================================
+  // RESUMEN
+  // =====================================================================
+  async function resumen() {
+    main.innerHTML = rangeBar(`<button class="btn sm sec" id="rf" style="align-self:center">↻ Actualizar</button>`) + '<div id="dash"><p class="muted">Cargando…</p></div>';
+    const load = async () => {
+      const d = await api('GET', '/api/admin/dashboard?' + qs(RANGE));
+      renderDash(d);
+    };
+    bindRange(load); $('rf').onclick = load;
+    await load();
+    refreshTimer = setInterval(() => { if (!document.hidden && TAB === 'resumen' && $('modal').classList.contains('hidden')) load().catch(() => {}); }, 120000);
+  }
+
+  function renderDash(d) {
+    const h = d.hoy, k = d.kpis;
+    const hoyPct = h.activos ? Math.round(h.diligenciados / h.activos * 100) : 0;
+    let hoyMsg;
+    if (!h.dia_laboral) hoyMsg = `<div class="banner b-info">Hoy ${h.festivo ? 'es festivo: ' + esc(h.festivo) : 'no es día laboral'}. No se esperan inspecciones.</div>`;
+    else if (!h.pendientes.length) hoyMsg = `<div class="banner b-ok">✅ Todos los mensajeros activos diligenciaron hoy.</div>`;
+    else hoyMsg = `<div class="banner ${h.paso_limite ? 'b-bad' : 'b-warn'}">${h.paso_limite ? '⛔' : '⏳'} ${h.pendientes.length} mensajero(s) ${h.paso_limite ? 'NO diligenciaron antes del límite' : 'pendientes'} (límite ${h12(h.hora_limite)}, ahora ${h12(h.hora)}).</div>`;
+
+    const serie = d.serie, maxE = Math.max(1, ...serie.map(s => s.esperados));
+    const chart = serie.length ? `<div class="chart">${serie.map(s => {
+      const ok = s.hechos - s.tardios, miss = s.esperados - s.hechos;
+      const H = v => `${(v / maxE) * 100}%`;
+      return `<div class="col" title="${fF(s.fecha)}: ${s.hechos}/${s.esperados} (${s.tardios} tarde, ${miss} sin diligenciar)">
+        <div class="seg-ok" style="height:${H(ok)}"></div><div class="seg-late" style="height:${H(s.tardios)}"></div><div class="seg-miss" style="height:${H(miss)}"></div></div>`;
+    }).join('')}</div><div class="xlab"><span>${fShort(serie[0].fecha)}</span><span>${fShort(serie[serie.length - 1].fecha)}</span></div>
+    <div class="legend"><span><i style="background:var(--ok)"></i>A tiempo</span><span><i style="background:#e8a33d"></i>Tarde</span><span><i style="background:#f1b4b4"></i>Sin diligenciar</span></div>`
+      : '<div class="empty">Sin días laborales en el rango.</div>';
+
+    const tot = d.kpis.total_inspecciones || 1, R = d.resultados;
+    const maxF = Math.max(1, ...d.top_fallas.map(f => f.n));
+
+    document.getElementById('dash').innerHTML = `
+      <section class="card"><h3>Hoy · ${fF(h.fecha)}</h3>${hoyMsg}
+        <div class="kpis">
+          <div class="kpi ${hoyPct >= 95 ? 'ok' : hoyPct >= 70 ? 'warn' : 'bad'}"><div class="v">${h.diligenciados}/${h.activos}</div><div class="l">Diligenciados hoy (${hoyPct}%)</div></div>
+          <div class="kpi ${h.tardios ? 'warn' : ''}"><div class="v">${h.tardios}</div><div class="l">Tardíos hoy</div></div>
+          <div class="kpi ${h.no_aptos.length ? 'bad' : 'ok'}"><div class="v">${h.no_aptos.length}</div><div class="l">Motos NO aptas hoy</div></div>
+          <div class="kpi ${h.con_observaciones ? 'warn' : ''}"><div class="v">${h.con_observaciones}</div><div class="l">Aptas con observaciones</div></div>
+        </div>
+        <div class="grid2">
+          <div><b>Pendientes de diligenciar</b>${h.pendientes.length ? `<ul class="list">${h.pendientes.map(p => `<li><span>${esc(p.nombre)} <span class="muted small">${esc(p.placa || '')}</span></span>
+            <span>${p.telefono ? `<a class="btn sm sec" href="tel:${esc(p.telefono)}">📞</a> ${wa(p.telefono) ? `<a class="btn sm sec" target="_blank" rel="noopener" href="${wa(p.telefono)}">WhatsApp</a>` : ''}` : '<span class="muted small">sin teléfono</span>'}</span></li>`).join('')}</ul>` : '<p class="muted small">Ninguno.</p>'}</div>
+          <div><b>Motos NO aptas hoy</b>${h.no_aptos.length ? `<ul class="list">${h.no_aptos.map(p => `<li><span>${esc(p.nombre)} <span class="muted small">${esc(p.placa)}</span></span><span class="small muted">${h12(p.hora)}</span></li>`).join('')}</ul>` : '<p class="muted small">Ninguna.</p>'}</div>
+        </div>
+      </section>
+
+      <div class="kpis">
+        <div class="kpi ${k.cumplimiento >= 95 ? 'ok' : k.cumplimiento >= 80 ? 'warn' : 'bad'}"><div class="v">${pct(k.cumplimiento)}</div><div class="l">Cumplimiento de diligenciamiento (${k.hechos}/${k.esperados})</div></div>
+        <div class="kpi ${k.a_tiempo >= 95 ? 'ok' : 'warn'}"><div class="v">${pct(k.a_tiempo)}</div><div class="l">Diligenciadas a tiempo</div></div>
+        <div class="kpi ${k.faltantes ? 'bad' : 'ok'}"><div class="v">${k.faltantes}</div><div class="l">Días-mensajero sin inspección</div></div>
+        <div class="kpi ${k.tardios ? 'warn' : ''}"><div class="v">${k.tardios}</div><div class="l">Inspecciones tardías</div></div>
+        <div class="kpi ${k.no_aptos ? 'bad' : 'ok'}"><div class="v">${k.no_aptos}</div><div class="l">Resultados NO apto (${pct(k.tasa_no_apto)})</div></div>
+        <div class="kpi ${d.hallazgos.vencidos ? 'bad' : ''}"><div class="v">${d.hallazgos.abiertos + d.hallazgos.en_proceso}</div><div class="l">Hallazgos abiertos · ${d.hallazgos.vencidos} vencidos</div></div>
+        <div class="kpi ${d.documentos.vencidos ? 'bad' : d.documentos.por_vencer ? 'warn' : 'ok'}"><div class="v">${d.documentos.vencidos}</div><div class="l">Documentos vencidos · ${d.documentos.por_vencer} por vencer</div></div>
+        <div class="kpi"><div class="v">${d.hallazgos.dias_cierre ?? '—'}</div><div class="l">Días promedio de cierre de hallazgos</div></div>
+      </div>
+
+      <div class="grid2">
+        <section class="card"><h3>Diligenciamiento diario</h3>${chart}</section>
+        <section class="card"><h3>Resultados de inspección (${d.kpis.total_inspecciones})</h3>
+          <div class="stack"><div style="width:${R['Apto'] / tot * 100}%;background:var(--ok)"></div><div style="width:${R['Apto con Observaciones'] / tot * 100}%;background:#e8a33d"></div><div style="width:${R['No Apto'] / tot * 100}%;background:var(--bad)"></div></div>
+          <div class="legend"><span><i style="background:var(--ok)"></i>Apto ${R['Apto']}</span><span><i style="background:#e8a33d"></i>Con observaciones ${R['Apto con Observaciones']}</span><span><i style="background:var(--bad)"></i>No apto ${R['No Apto']}</span></div>
+          <h3 style="margin-top:16px">Ítems que más fallan</h3>
+          ${d.top_fallas.length ? d.top_fallas.map(f => `<div class="hbar"><span>${esc(f.label)}${f.critico ? ' <span class="crit">CRÍTICO</span>' : ''}</span><div class="tr"><div class="fi ${f.critico ? 'bad' : ''}" style="width:${f.n / maxF * 100}%"></div></div><span class="num">${f.n}</span></div>`).join('') : '<p class="muted small">Sin fallas en el periodo.</p>'}
+        </section>
+      </div>
+
+      <section class="card"><h3>Cumplimiento por mensajero</h3><div class="tscroll"><table class="t">
+        <thead><tr><th>Mensajero</th><th>Placa</th><th class="num">Esperadas</th><th class="num">Hechas</th><th class="num">Faltantes</th><th class="num">Tardías</th><th class="num">No apto</th><th class="num">Cumplimiento</th></tr></thead>
+        <tbody>${d.ranking.map(r => `<tr><td>${esc(r.nombre)}</td><td>${esc(r.placa || '')}</td><td class="num">${r.esperados}</td><td class="num">${r.hechos}</td>
+          <td class="num" style="${r.faltantes ? 'color:var(--bad);font-weight:700' : ''}">${r.faltantes}</td><td class="num" style="${r.tardios ? 'color:var(--warn)' : ''}">${r.tardios}</td>
+          <td class="num" style="${r.no_aptos ? 'color:var(--bad)' : ''}">${r.no_aptos}</td><td class="num">${pct(r.cumplimiento)}</td></tr>`).join('') || '<tr><td colspan="8" class="empty">No hay mensajeros activos.</td></tr>'}</tbody></table></div></section>`;
+  }
+
+  // =====================================================================
+  // ALERTAS
+  // =====================================================================
+  const ALERT_TYPES = {
+    no_apto: 'Moto no apta', documento_vencido: 'Documento vencido', documento_reportado: 'Documento reportado', reincidencia: 'Reincidencia',
+    hallazgo_vencido: 'Hallazgo vencido', sin_diligenciar: 'Sin diligenciar', documento_por_vencer: 'Doc. por vencer',
+    tardio: 'Tardío', documento_sin_fecha: 'Doc. sin fecha', perfil_incompleto: 'Perfil incompleto',
+  };
+  async function alertas() {
+    let filtro = '', sev = '';
+    main.innerHTML = rangeBar() + '<div id="al"></div>';
+    let data;
+    const draw = () => {
+      const list = data.alertas.filter(a => (!filtro || a.tipo === filtro) && (!sev || a.severidad === sev));
+      const counts = { alta: 0, media: 0, baja: 0 }; data.alertas.forEach(a => counts[a.severidad]++);
+      $('al').innerHTML = `
+        <div class="kpis">
+          <div class="kpi bad"><div class="v">${counts.alta}</div><div class="l">Alertas de severidad alta</div></div>
+          <div class="kpi warn"><div class="v">${counts.media}</div><div class="l">Severidad media</div></div>
+          <div class="kpi"><div class="v">${counts.baja}</div><div class="l">Severidad baja</div></div>
+        </div>
+        <div class="chips" style="margin-bottom:6px">
+          <button class="chip ${!sev ? 'on' : ''}" data-s="">Todas</button><button class="chip ${sev === 'alta' ? 'on' : ''}" data-s="alta">Alta</button>
+          <button class="chip ${sev === 'media' ? 'on' : ''}" data-s="media">Media</button><button class="chip ${sev === 'baja' ? 'on' : ''}" data-s="baja">Baja</button>
+        </div>
+        <div class="chips">
+          <button class="chip ${!filtro ? 'on' : ''}" data-f="">Todos los tipos (${data.total})</button>
+          ${Object.keys(ALERT_TYPES).filter(t => data.resumen[t]).map(t => `<button class="chip ${filtro === t ? 'on' : ''}" data-f="${t}">${ALERT_TYPES[t]} (${data.resumen[t]})</button>`).join('')}
+        </div>
+        <div style="margin-top:10px">${list.slice(0, 500).map(a => `
+          <div class="al ${a.severidad}"><div class="w"><div class="tt">${esc(a.titulo)}</div>
+            <div>${esc(a.nombre)}${a.placa ? ` · <b>${esc(a.placa)}</b>` : ''}</div>
+            <div class="meta">${esc(a.detalle)}</div></div>
+            <div style="text-align:right;white-space:nowrap"><div class="small muted">${a.fecha ? fF(a.fecha) : ''}</div>
+            ${a.inspection_id ? `<button class="btn sm sec" data-insp="${a.inspection_id}" style="margin-top:6px">Ver</button>` : ''}
+            ${a.hallazgo_id ? `<button class="btn sm sec" data-hall="${a.hallazgo_id}" style="margin-top:6px">Gestionar</button>` : ''}
+            ${a.tipo.startsWith('documento') || a.tipo === 'perfil_incompleto' ? `<button class="btn sm sec" data-user="${a.user_id}" style="margin-top:6px">Editar perfil</button>` : ''}</div></div>`).join('') || '<div class="empty">🎉 Sin alertas para este filtro.</div>'}
+          ${list.length > 500 ? `<p class="muted small">Mostrando 500 de ${list.length}. Reduzca el rango.</p>` : ''}</div>`;
+      $('al').querySelectorAll('[data-f]').forEach(b => b.onclick = () => { filtro = b.dataset.f; draw(); });
+      $('al').querySelectorAll('[data-s]').forEach(b => b.onclick = () => { sev = b.dataset.s; draw(); });
+      $('al').querySelectorAll('[data-insp]').forEach(b => b.onclick = () => showInspection(b.dataset.insp));
+      $('al').querySelectorAll('[data-hall]').forEach(b => b.onclick = async () => {
+        const rows = await api('GET', '/api/admin/hallazgos?estado=pendientes');
+        const h = rows.find(x => String(x.id) === b.dataset.hall); if (h) editHallazgo(h, load);
+      });
+      $('al').querySelectorAll('[data-user]').forEach(b => b.onclick = async () => {
+        const us = await api('GET', '/api/admin/mensajeros'); const u = us.find(x => String(x.id) === b.dataset.user); if (u) editUser(u, load);
+      });
+    };
+    const load = async () => { data = await api('GET', '/api/admin/alertas?' + qs(RANGE)); updateBadge(data); draw(); };
+    bindRange(load);
+    await load();
+  }
+  function updateBadge(data) {
+    const n = data.alertas.filter(a => a.severidad === 'alta').length, b = $('alertBadge');
+    b.textContent = n; b.classList.toggle('hidden', !n);
+  }
+
+  // =====================================================================
+  // INSPECCIONES
+  // =====================================================================
+  let USERS_CACHE = null;
+  const users = async () => USERS_CACHE || (USERS_CACHE = await api('GET', '/api/admin/mensajeros'));
+
+  async function inspecciones() {
+    const us = await users();
+    const F = { user_id: '', resultado: '', tarde: '', placa: '', offset: 0 };
+    main.innerHTML = rangeBar(`
+      <label class="f"><span>Mensajero</span><select id="fu"><option value="">Todos</option>${us.map(u => `<option value="${u.id}">${esc(u.full_name)}</option>`).join('')}</select></label>
+      <label class="f"><span>Resultado</span><select id="fr"><option value="">Todos</option><option>Apto</option><option>Apto con Observaciones</option><option>No Apto</option></select></label>
+      <label class="f" style="min-width:100px"><span>Placa</span><input type="search" id="fp" maxlength="10"></label>
+      <label class="f" style="min-width:auto;align-self:center"><span>&nbsp;</span><input type="checkbox" id="ft"> Solo tardías</label>
+      <a class="btn sm" id="xls" style="align-self:center">⬇ Excel</a>`) + '<div id="it"></div>';
+    const load = async () => {
+      F.user_id = $('fu').value; F.resultado = $('fr').value; F.placa = $('fp').value.trim(); F.tarde = $('ft').checked ? '1' : '';
+      const params = { ...RANGE, ...F };
+      $('xls').href = '/api/admin/export.xlsx?' + qs({ ...RANGE, user_id: F.user_id, resultado: F.resultado, placa: F.placa, tarde: F.tarde });
+      const d = await api('GET', '/api/admin/inspecciones?' + qs(params));
+      $('it').innerHTML = `<section class="card"><div class="muted small" style="margin-bottom:6px">${d.total} inspección(es) · ${fF(d.rango.from)} a ${fF(d.rango.to)}</div><div class="tscroll"><table class="t">
+        <thead><tr><th>Fecha</th><th>Hora</th><th>Mensajero</th><th>Placa</th><th>Resultado</th><th>Fallas</th></tr></thead>
+        <tbody>${d.rows.map(r => `<tr class="click" data-id="${r.id}"><td>${fF(r.fecha)}</td><td>${h12(r.hora_local)}${r.tarde ? ' <span class="pill p-warn">Tarde</span>' : ''}</td>
+          <td>${esc(r.full_name)}</td><td>${esc(r.placa)}</td><td>${pill(r.resultado)}</td><td class="small">${r.fallas.length ? r.fallas.map(k => esc(labelOf(k))).join(', ') : '<span class="muted">—</span>'}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">Sin inspecciones.</td></tr>'}</tbody></table></div>
+        <div class="actions">${F.offset > 0 ? '<button class="btn sm sec" id="prev">← Anteriores</button>' : ''}${F.offset + 50 < d.total ? '<button class="btn sm sec" id="next">Siguientes →</button>' : ''}</div></section>`;
+      $('it').querySelectorAll('tr[data-id]').forEach(tr => tr.onclick = () => showInspection(tr.dataset.id, load));
+      if ($('prev')) $('prev').onclick = () => { F.offset -= 50; load(); };
+      if ($('next')) $('next').onclick = () => { F.offset += 50; load(); };
+    };
+    const reset = () => { F.offset = 0; load(); };
+    bindRange(reset);
+    ['fu', 'fr', 'ft'].forEach(id => $(id).onchange = reset);
+    let t; $('fp').oninput = () => { clearTimeout(t); t = setTimeout(reset, 400); };
+    await load();
+  }
+  const labelOf = k => (META.checks.find(c => c.key === k) || {}).label || k;
+
+  async function showInspection(id, after) {
+    const i = await api('GET', '/api/admin/inspecciones/' + id);
+    const b = modal(`<h2>Inspección · ${esc(i.full_name)}</h2>
+      <dl class="dl"><dt>Fecha</dt><dd>${fF(i.fecha)} · ${h12(i.hora_local)} ${i.tarde ? '<span class="pill p-warn">Tardía</span>' : '<span class="pill p-ok">A tiempo</span>'}</dd>
+      <dt>Área / Proceso</dt><dd>${esc(i.area || '—')}</dd><dt>Moto</dt><dd><b>${esc(i.placa)}</b> ${esc(i.marca || '')} ${esc(i.modelo || '')}</dd>
+      <dt>Resultado</dt><dd>${pill(i.resultado)} · ${esc(i.alerta || '')}</dd><dt>Tipo de hallazgo</dt><dd>${esc(i.tipo_hallazgo)}</dd>
+      <dt>Hallazgo</dt><dd>${esc(i.hallazgo || '—')}</dd><dt>Observaciones</dt><dd>${esc(i.observaciones || '—')}</dd><dt>Responsable</dt><dd>${esc(i.responsable || '—')}</dd></dl>
+      <div class="ckgrid">${META.checks.map(c => { const v = i.checks[c.key]; return `<div><span>${esc(c.label)}</span><b style="color:${v === 'No Cumple' ? 'var(--bad)' : v === 'Cumple' ? 'var(--ok)' : 'var(--na)'}">${esc(v || '—')}</b></div>`; }).join('')}</div>
+      <div class="actions"><button class="btn sm danger" id="delI">Eliminar inspección</button><button class="btn sm sec" id="clI">Cerrar</button></div>`);
+    b.querySelector('#clI').onclick = closeModal;
+    b.querySelector('#delI').onclick = async () => {
+      if (!confirm('¿Eliminar esta inspección? El mensajero podrá diligenciarla de nuevo ese día si es hoy. Esta acción no se puede deshacer.')) return;
+      await api('DELETE', '/api/admin/inspecciones/' + id); closeModal(); toast('Inspección eliminada'); after && after();
+    };
+  }
+
+  // =====================================================================
+  // HALLAZGOS
+  // =====================================================================
+  async function hallazgos() {
+    let estado = 'pendientes';
+    main.innerHTML = `<div class="bar"><div class="chips">
+      <button class="chip on" data-e="pendientes">Pendientes</button><button class="chip" data-e="vencidos">Vencidos</button>
+      <button class="chip" data-e="Abierto">Abiertos</button><button class="chip" data-e="En proceso">En proceso</button><button class="chip" data-e="Cerrado">Cerrados</button><button class="chip" data-e="">Todos</button></div></div><div id="hl"></div>`;
+    const load = async () => {
+      const q = estado === 'vencidos' ? 'vencidos=1' : 'estado=' + encodeURIComponent(estado);
+      const rows = await api('GET', '/api/admin/hallazgos?' + q);
+      const today = META.hoy.date;
+      $('hl').innerHTML = `<section class="card"><div class="tscroll"><table class="t"><thead><tr><th>Fecha</th><th>Placa</th><th>Mensajero</th><th>Hallazgo</th><th>Tipo</th><th>Acción requerida</th><th>Responsable</th><th>Compromiso</th><th>Estado</th></tr></thead>
+        <tbody>${rows.map(h => { const venc = h.estado !== 'Cerrado' && h.fecha_compromiso && h.fecha_compromiso < today; return `<tr class="click" data-id="${h.id}">
+          <td>${fF(h.fecha)}</td><td>${esc(h.placa || '')}</td><td>${esc(h.full_name)}</td><td class="small">${esc(h.descripcion)}</td>
+          <td>${h.tipo === 'Crítico' ? '<span class="pill p-bad">Crítico</span>' : '<span class="pill p-warn">Menor</span>'}</td>
+          <td class="small">${esc(h.accion_requerida || '—')}</td><td>${esc(h.responsable || '—')}</td>
+          <td style="${venc ? 'color:var(--bad);font-weight:700' : ''}">${fF(h.fecha_compromiso)}${venc ? ' ⚠' : ''}</td>
+          <td><span class="pill ${h.estado === 'Cerrado' ? 'p-ok' : h.estado === 'En proceso' ? 'p-warn' : 'p-bad'}">${h.estado}</span></td></tr>`; }).join('') || '<tr><td colspan="9" class="empty">Sin hallazgos.</td></tr>'}</tbody></table></div></section>`;
+      $('hl').querySelectorAll('tr[data-id]').forEach(tr => tr.onclick = () => editHallazgo(rows.find(h => String(h.id) === tr.dataset.id), load));
+    };
+    main.querySelectorAll('[data-e]').forEach(b => b.onclick = () => { estado = b.dataset.e; main.querySelectorAll('[data-e]').forEach(x => x.classList.toggle('on', x === b)); load(); });
+    await load();
+  }
+  function editHallazgo(h, after) {
+    const b = modal(`<h2>Hallazgo · ${esc(h.placa || '')}</h2>
+      <p><b>${esc(h.full_name)}</b> · ${fF(h.fecha)} · ${esc(h.tipo)}</p><p class="banner b-info">${esc(h.descripcion)}</p>
+      <form id="hf"><label class="f"><span>Acción requerida</span><textarea name="accion_requerida" maxlength="1000">${esc(h.accion_requerida || '')}</textarea></label>
+      <div class="fgrid"><label class="f"><span>Responsable</span><input type="text" name="responsable" value="${esc(h.responsable || '')}"></label>
+      <label class="f"><span>Fecha compromiso</span><input type="date" name="fecha_compromiso" value="${h.fecha_compromiso || ''}"></label>
+      <label class="f"><span>Estado</span><select name="estado">${['Abierto', 'En proceso', 'Cerrado'].map(e => `<option ${e === h.estado ? 'selected' : ''}>${e}</option>`).join('')}</select></label></div>
+      <div class="actions"><button type="button" class="btn sec" id="hc">Cancelar</button><button class="btn">Guardar</button></div></form>`);
+    b.querySelector('#hc').onclick = closeModal;
+    b.querySelector('#hf').onsubmit = async e => {
+      e.preventDefault();
+      try { await api('PUT', '/api/admin/hallazgos/' + h.id, formData(e.target)); closeModal(); toast('Hallazgo actualizado'); after && after(); }
+      catch (er) { toast(er.message); }
+    };
+  }
+
+  // =====================================================================
+  // MENSAJEROS
+  // =====================================================================
+  const DOC_PILL = { vigente: 'p-ok', por_vencer: 'p-warn', vencido: 'p-bad', sin_fecha: 'p-na' };
+  const DOC_SHORT = { 'Licencia de conducción': 'Lic.', 'SOAT': 'SOAT', 'Revisión tecnomecánica': 'Tecno' };
+  async function mensajeros() {
+    USERS_CACHE = null;
+    const rows = await users();
+    let filter = '';
+    main.innerHTML = `<div class="bar"><label class="f grow"><span>Buscar</span><input type="search" id="us" placeholder="Nombre, usuario o placa"></label>
+      <button class="btn" id="newU" style="align-self:flex-end">+ Nuevo mensajero</button></div><div id="ul"></div>`;
+    const draw = () => {
+      const f = filter.toLowerCase();
+      const list = rows.filter(u => !f || [u.full_name, u.username, u.placa].join(' ').toLowerCase().includes(f));
+      $('ul').innerHTML = `<section class="card"><div class="muted small">${rows.filter(u => u.active).length} activos · ${rows.length} en total</div><div class="tscroll"><table class="t">
+        <thead><tr><th>Mensajero</th><th>Usuario</th><th>Placa</th><th>Teléfono</th><th>Documentos</th><th>Hoy</th><th>Última</th><th>Estado</th></tr></thead>
+        <tbody>${list.map(u => `<tr class="click" data-id="${u.id}" style="${u.active ? '' : 'opacity:.55'}"><td><b>${esc(u.full_name)}</b><div class="small muted">${esc(u.area || '')}</div></td>
+          <td>${esc(u.username)}</td><td>${esc(u.placa || '—')}</td><td>${esc(u.telefono || '—')}</td>
+          <td>${u.documentos.map(d => `<span class="pill ${DOC_PILL[d.estado]}" title="${esc(d.label)}: ${d.vence ? fF(d.vence) : 'sin fecha'}">${DOC_SHORT[d.label]}</span>`).join(' ')}</td>
+          <td>${u.hizo_hoy ? '<span class="pill p-ok">✓</span>' : '<span class="pill p-na">—</span>'}</td><td>${fF(u.ultima_inspeccion)}</td>
+          <td>${u.active ? '<span class="pill p-ok">Activo</span>' : '<span class="pill p-na">Inactivo</span>'}</td></tr>`).join('') || '<tr><td colspan="8" class="empty">Aún no hay mensajeros. Crea el primero.</td></tr>'}</tbody></table></div></section>`;
+      $('ul').querySelectorAll('tr[data-id]').forEach(tr => tr.onclick = () => editUser(rows.find(u => String(u.id) === tr.dataset.id), mensajeros));
+    };
+    $('us').oninput = e => { filter = e.target.value; draw(); };
+    $('newU').onclick = () => editUser(null, mensajeros);
+    draw();
+  }
+
+  function editUser(u, after) {
+    const isNew = !u; u = u || { active: true };
+    const v = k => esc(u[k] || '');
+    const b = modal(`<h2>${isNew ? 'Nuevo mensajero' : 'Editar · ' + esc(u.full_name)}</h2>
+      <form id="uf" autocomplete="off">
+      <div class="fgrid">
+        <label class="f"><span>Nombre completo *</span><input type="text" name="full_name" value="${v('full_name')}" required maxlength="120"></label>
+        <label class="f"><span>Usuario de ingreso *</span><input type="text" name="username" value="${v('username')}" required pattern="[A-Za-z0-9._\\-]{3,40}" autocapitalize="none"></label>
+        ${isNew ? `<label class="f"><span>Contraseña inicial * (mín. 6)</span><input type="text" name="password" required minlength="6"></label>` : ''}
+        <label class="f"><span>Documento</span><input type="text" name="documento" value="${v('documento')}"></label>
+        <label class="f"><span>Teléfono / WhatsApp</span><input type="text" name="telefono" value="${v('telefono')}" inputmode="tel"></label>
+        <label class="f"><span>Área / Proceso</span><input type="text" name="area" value="${v('area')}"></label>
+        <label class="f"><span>Responsable de inspección</span><input type="text" name="responsable" value="${v('responsable')}"></label>
+      </div>
+      <h3 style="margin:8px 0">Motocicleta</h3>
+      <div class="fgrid">
+        <label class="f"><span>Placa</span><input type="text" name="placa" value="${v('placa')}" maxlength="10" style="text-transform:uppercase"></label>
+        <label class="f"><span>Marca</span><input type="text" name="marca" value="${v('marca')}"></label>
+        <label class="f"><span>Modelo</span><input type="text" name="modelo" value="${v('modelo')}"></label>
+      </div>
+      <h3 style="margin:8px 0">Vencimiento de documentos legales</h3>
+      <div class="fgrid">
+        <label class="f"><span>Licencia de conducción</span><input type="date" name="licencia_vence" value="${v('licencia_vence')}"></label>
+        <label class="f"><span>SOAT</span><input type="date" name="soat_vence" value="${v('soat_vence')}"></label>
+        <label class="f"><span>Revisión tecnomecánica</span><input type="date" name="tecno_vence" value="${v('tecno_vence')}"></label>
+      </div>
+      ${isNew ? '' : `<label style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="checkbox" name="active" ${u.active ? 'checked' : ''}> Activo (si se desactiva, no puede ingresar y no genera alertas)</label>`}
+      <div class="actions">
+        ${isNew ? '' : '<button type="button" class="btn sm danger" id="delU">Borrar</button><button type="button" class="btn sm sec" id="pwU">Restablecer contraseña</button><span class="grow" style="flex:1"></span>'}
+        <button type="button" class="btn sec" id="cU">Cancelar</button><button class="btn">${isNew ? 'Crear mensajero' : 'Guardar'}</button>
+      </div></form>`);
+    b.querySelector('#cU').onclick = closeModal;
+    b.querySelector('#uf').onsubmit = async e => {
+      e.preventDefault();
+      const data = formData(e.target);
+      if (!isNew) data.active = e.target.active.checked;
+      try {
+        if (isNew) await api('POST', '/api/admin/mensajeros', data); else await api('PUT', '/api/admin/mensajeros/' + u.id, data);
+        USERS_CACHE = null; closeModal(); toast(isNew ? `Mensajero creado. Usuario: ${data.username}` : 'Cambios guardados', 4000); after && after();
+      } catch (er) { toast(er.message); }
+    };
+    if (!isNew) {
+      b.querySelector('#pwU').onclick = async () => {
+        const p = prompt(`Nueva contraseña para ${u.full_name} (mín. 6 caracteres):`);
+        if (!p) return;
+        try { await api('POST', `/api/admin/mensajeros/${u.id}/password`, { password: p }); toast('Contraseña restablecida. Se cerró su sesión en otros dispositivos.', 4000); } catch (er) { toast(er.message); }
+      };
+      b.querySelector('#delU').onclick = async () => {
+        if (!confirm(`¿Borrar a ${u.full_name}?\n\nSi tiene inspecciones registradas, se conservará su historial (soporte legal) pero el usuario dejará de existir y no podrá ingresar.`)) return;
+        try {
+          const r = await api('DELETE', '/api/admin/mensajeros/' + u.id);
+          USERS_CACHE = null; closeModal();
+          toast(r.modo === 'definitivo' ? 'Mensajero borrado' : `Mensajero borrado. Se conservaron sus ${r.inspecciones} inspecciones.`, 4000);
+          after && after();
+        } catch (er) { toast(er.message); }
+      };
+    }
+  }
+
+  // =====================================================================
+  // AJUSTES
+  // =====================================================================
+  async function ajustes() {
+    const { settings: s, festivos } = await api('GET', '/api/admin/ajustes');
+    main.innerHTML = `<div class="grid2">
+      <section class="card"><h3>Reglas de diligenciamiento (hora Colombia)</h3>
+        <form id="sf">
+          <label class="f"><span>Hora límite para diligenciar</span><input type="time" name="hora_limite" value="${s.hora_limite}" required></label>
+          <div class="small muted" style="margin-bottom:4px">Días en que se espera inspección</div>
+          <div class="daypick">${[1, 2, 3, 4, 5, 6, 0].map(d => `<label><input type="checkbox" name="dia" value="${d}" ${s.dias_laborales.includes(d) ? 'checked' : ''}>${DIAS[d]}</label>`).join('')}</div>
+          <label style="display:flex;gap:8px;align-items:center;margin:12px 0"><input type="checkbox" name="usar_festivos" ${s.usar_festivos ? 'checked' : ''}> No exigir inspección en festivos de Colombia</label>
+          <label class="f"><span>Otras fechas sin operación (una por línea, AAAA-MM-DD)</span><textarea name="dias_no_laborales" rows="3">${s.dias_no_laborales.join('\n')}</textarea></label>
+          <div class="fgrid">
+            <label class="f"><span>Avisar documentos con (días) de anticipación</span><input type="number" name="dias_aviso_docs" min="1" max="180" value="${s.dias_aviso_docs}"></label>
+            <label class="f"><span>Plazo por defecto hallazgo menor (días)</span><input type="number" name="dias_compromiso_menor" min="0" max="60" value="${s.dias_compromiso_menor}"></label>
+          </div>
+          <button class="btn">Guardar ajustes</button>
+        </form>
+      </section>
+      <div>
+        <section class="card"><h3>Mi contraseña de administrador</h3>
+          ${META.usuario.username === 'ADMIN' ? '<div class="banner b-warn small">Recomendación: cambia la contraseña inicial del administrador.</div>' : ''}
+          <form id="pf"><label class="f"><span>Contraseña actual</span><input type="password" name="actual" required autocomplete="current-password"></label>
+          <label class="f"><span>Nueva contraseña (mín. 6)</span><input type="password" name="nueva" required minlength="6" autocomplete="new-password"></label>
+          <button class="btn">Cambiar contraseña</button></form>
+        </section>
+        <section class="card"><h3>Festivos de Colombia (calculados)</h3>
+          <ul class="list small">${festivos.filter(f => f.fecha >= META.hoy.date).slice(0, 18).map(f => `<li><span>${fF(f.fecha)}</span><span class="muted">${esc(f.nombre)}</span></li>`).join('')}</ul>
+        </section>
+      </div></div>`;
+    $('sf').onsubmit = async e => {
+      e.preventDefault();
+      const f = e.target;
+      const body = {
+        hora_limite: f.hora_limite.value,
+        dias_laborales: [...f.querySelectorAll('input[name=dia]:checked')].map(x => Number(x.value)),
+        usar_festivos: f.usar_festivos.checked,
+        dias_no_laborales: f.dias_no_laborales.value.split(/\s+/).filter(Boolean),
+        dias_aviso_docs: Number(f.dias_aviso_docs.value),
+        dias_compromiso_menor: Number(f.dias_compromiso_menor.value),
+      };
+      try { META.settings = await api('PUT', '/api/admin/ajustes', body); toast('Ajustes guardados'); } catch (er) { toast(er.message); }
+    };
+    $('pf').onsubmit = async e => {
+      e.preventDefault();
+      try { await api('POST', '/api/admin/password', formData(e.target)); e.target.reset(); toast('Contraseña actualizada'); } catch (er) { toast(er.message); }
+    };
+  }
+
+  // ---------- inicio ----------
+  (async () => {
+    try {
+      META = await api('GET', '/api/admin/meta');
+      RANGE.to = META.hoy.date; RANGE.from = addDays(META.hoy.date, -29);
+      $('clock').textContent = `${META.usuario.nombre} · hora Colombia ${h12(META.hoy.hhmm)}`;
+      const t = location.hash.slice(1);
+      go(['resumen', 'alertas', 'inspecciones', 'hallazgos', 'mensajeros', 'ajustes'].includes(t) ? t : 'resumen');
+      api('GET', '/api/admin/alertas?' + qs(RANGE)).then(updateBadge).catch(() => {});
+    } catch (e) { main.innerHTML = `<div class="banner b-bad">${esc(e.message)}</div>`; }
+  })();
+})();
