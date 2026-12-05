@@ -21,6 +21,7 @@ pool.on('error', err => console.error('[pg] error inesperado en cliente inactivo
 const q = (text, params) => pool.query(text, params);
 
 const DEFAULT_SETTINGS = {
+  empresa: '',                   // nombre que aparece en las impresiones
   hora_limite: '08:00',          // hora Colombia
   dias_laborales: [1, 2, 3, 4, 5, 6], // 0=domingo … 6=sábado
   usar_festivos: true,           // excluir festivos colombianos

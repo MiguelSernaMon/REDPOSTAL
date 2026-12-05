@@ -3,7 +3,7 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const { q, getSettings, saveSettings, audit } = require('./db');
 const T = require('./time');
-const { dashboard, alerts, docStatus, clampRange } = require('./analytics');
+const { dashboard, alerts, docStatus, clampRange, messengerProfile, dailyReport } = require('./analytics');
 const { CHECKS } = require('./checks');
 const { exportXlsx } = require('./export');
 const { changePassword } = require('./auth');
@@ -16,6 +16,12 @@ const id = v => { const n = Number(v); return Number.isInteger(n) && n > 0 ? n :
 // ---------- Panel ----------
 r.get('/dashboard', async (req, res) => res.json(await dashboard(req.query.from, req.query.to)));
 r.get('/alertas', async (req, res) => res.json(await alerts(req.query.from, req.query.to)));
+r.get('/reporte-diario', async (req, res) => res.json(await dailyReport(req.query.fecha)));
+r.get('/mensajeros/:id/perfil', async (req, res) => {
+  const p = await messengerProfile(id(req.params.id), req.query.from, req.query.to);
+  if (!p) return res.status(404).json({ error: 'Mensajero no encontrado' });
+  res.json(p);
+});
 r.get('/meta', async (req, res) => res.json({ checks: CHECKS, hoy: T.bogota(), settings: await getSettings(), usuario: { nombre: req.user.full_name, username: req.user.username } }));
 
 // ---------- Mensajeros ----------
@@ -138,9 +144,12 @@ r.get('/inspecciones', async (req, res) => {
 });
 
 r.get('/inspecciones/:id', async (req, res) => {
-  const { rows } = await q(`SELECT * FROM inspections WHERE id=$1`, [id(req.params.id)]);
+  const { rows } = await q(`
+    SELECT i.*, u.documento, u.telefono, u.username, to_char(i.submitted_at AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD HH24:MI:SS') AS registrado
+    FROM inspections i JOIN users u ON u.id=i.user_id WHERE i.id=$1`, [id(req.params.id)]);
   if (!rows[0]) return res.status(404).json({ error: 'No encontrada' });
-  res.json(rows[0]);
+  const { rows: hallazgos } = await q(`SELECT * FROM hallazgos WHERE inspection_id=$1 ORDER BY id`, [rows[0].id]);
+  res.json({ ...rows[0], hallazgos, empresa: (await getSettings()).empresa });
 });
 
 r.delete('/inspecciones/:id', async (req, res) => {
@@ -195,6 +204,7 @@ r.put('/ajustes', async (req, res) => {
   const dias = Array.isArray(b.dias_laborales) ? [...new Set(b.dias_laborales.map(Number).filter(n => n >= 0 && n <= 6))].sort() : cur.dias_laborales;
   const next = {
     ...cur,
+    empresa: b.empresa !== undefined ? (s(b.empresa, 120) || '') : cur.empresa,
     hora_limite: hora,
     dias_laborales: dias,
     usar_festivos: b.usar_festivos !== undefined ? !!b.usar_festivos : cur.usar_festivos,

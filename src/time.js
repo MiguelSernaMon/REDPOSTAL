@@ -22,6 +22,7 @@ const toUTC = s => { const [y, m, d] = s.split('-').map(Number); return new Date
 const fromUTC = dt => dt.toISOString().slice(0, 10);
 const addDays = (s, n) => { const d = toUTC(s); d.setUTCDate(d.getUTCDate() + n); return fromUTC(d); };
 const dow = s => toUTC(s).getUTCDay(); // 0 = domingo
+const diffDays = (a, b) => Math.round((toUTC(b) - toUTC(a)) / 864e5); // b - a
 const isDate = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(toUTC(s));
 
 function* eachDay(from, to) {
@@ -81,4 +82,4 @@ function isWorkday(s, settings) {
 /** ¿Una hora local 'HH:MM' supera la hora límite? */
 const isLate = (hhmm, limite) => hhmm > limite;
 
-module.exports = { TZ, bogota, today, addDays, dow, isDate, eachDay, holidays, holidayName, isWorkday, isLate };
+module.exports = { TZ, bogota, today, addDays, diffDays, dow, isDate, eachDay, holidays, holidayName, isWorkday, isLate };
