@@ -1,0 +1,187 @@
+/* Documentos imprimibles: inspección, reporte del día, reporte de mensajero y reporte del periodo. */
+(function () {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const P = Object.fromEntries(new URLSearchParams(location.search));
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const MES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+  const DIA = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+  const dObj = f => new Date(f + 'T12:00:00Z');
+  const fL = f => { if (!f) return '—'; const d = dObj(f); return `${DIA[d.getUTCDay()]} ${d.getUTCDate()} de ${MES[d.getUTCMonth()]} de ${d.getUTCFullYear()}`; };
+  const fF = f => { if (!f) return '—'; const [y, m, d] = String(f).slice(0, 10).split('-'); return `${d}/${m}/${y}`; };
+  const h12 = t => { if (!t) return '—'; const [h, m] = t.split(':'); return `${(+h % 12) || 12}:${m} ${+h < 12 ? 'a.m.' : 'p.m.'}`; };
+  const pct = v => v == null ? '—' : `${v}%`;
+  const pl = r => `<span class="pl ${r === 'Apto' || r === 'A tiempo' || r === 'Cerrado' ? 'p-ok' : r === 'No Apto' || r === 'No diligenció' || r === 'Abierto' || r === 'Crítico' ? 'p-bad' : r === 'No laboral' || r === 'Pendiente' ? 'p-na' : 'p-warn'}">${esc(r)}</span>`;
+  const resClass = r => r === 'Apto' ? 'ok' : r === 'No Apto' ? 'bad' : 'warn';
+  const tone = v => v == null ? '' : v >= 95 ? 'ok' : v >= 80 ? 'warn' : 'bad';
+  let META;
+  const labelOf = k => (META.checks.find(c => c.key === k) || {}).label || k;
+
+  async function api(url) {
+    const r = await fetch(url, { credentials: 'same-origin' });
+    if (r.status === 401) { location.replace('/login'); throw new Error('Sesión expirada'); }
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `Error ${r.status}`);
+    return j;
+  }
+
+  function header(title, sub, meta) {
+    const emp = META.settings.empresa;
+    return `<header class="dh"><div class="lg">${emp ? esc(emp.split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase()) : 'IP'}</div>
+      <div class="tt">${emp ? `<div class="emp">${esc(emp)}</div>` : ''}<h1>${esc(title)}</h1><div class="sub">${sub}</div></div>
+      <table>${meta.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join('')}</table></header>`;
+  }
+  function footer(extra = '') {
+    const n = new Date();
+    const imp = new Intl.DateTimeFormat('es-CO', { timeZone: 'America/Bogota', dateStyle: 'short', timeStyle: 'short' }).format(n);
+    return `<div class="foot"><span>${extra}</span><span>Impreso por ${esc(META.usuario.nombre)} · ${esc(imp)} (hora Colombia)</span></div>`;
+  }
+  const kp = items => `<div class="kp">${items.map(([v, l, t]) => `<div class="${t || ''}"><b>${v}</b><span>${l}</span></div>`).join('')}</div>`;
+
+  // ================= INSPECCIÓN =================
+  async function inspeccion() {
+    const i = await api('/api/admin/inspecciones/' + encodeURIComponent(P.id));
+    const groups = [];
+    for (const c of META.checks) { let g = groups.find(x => x.name === c.group); if (!g) groups.push(g = { name: c.group, items: [] }); g.items.push(c); }
+    // Reparte grupos en dos columnas equilibradas
+    const total = META.checks.length + groups.length; let acc = 0; const left = [], right = [];
+    for (const g of groups) { (acc < total / 2 ? left : right).push(g); acc += g.items.length + 1; }
+    const tbl = gs => `<table class="g"><thead><tr><th>Ítem</th><th style="width:15%" class="c">Cumple</th><th style="width:15%" class="c">No cumple</th><th style="width:11%" class="c">N/A</th></tr></thead><tbody>
+      ${gs.map(g => `<tr class="grp"><td colspan="4">${esc(g.name)}</td></tr>${g.items.map(c => {
+        const v = i.checks[c.key];
+        return `<tr><td>${esc(c.label)}${c.critical ? '<span class="crit">CRÍTICO</span>' : ''}</td>
+          <td class="c ${v === 'Cumple' ? 'y' : ''}">${v === 'Cumple' ? '<span class="mk">✔</span>' : ''}</td>
+          <td class="c ${v === 'No Cumple' ? 'x' : ''}">${v === 'No Cumple' ? '<span class="mk">✘</span>' : ''}</td>
+          <td class="c ${v === 'No Aplica' ? 'a' : ''}">${v === 'No Aplica' ? '<span class="mk">—</span>' : ''}</td></tr>`;
+      }).join('')}`).join('')}</tbody></table>`;
+    const h = i.hallazgos[0];
+    document.title = `Inspección ${i.placa} ${i.fecha}`;
+    return `${header('Inspección preoperacional de motocicletas', 'Anexo 1 · Formato de inspección preoperacional', [
+      ['N.º', String(i.id).padStart(6, '0')], ['Fecha', fF(i.fecha)], ['Hora', `${h12(i.hora_local)} ${i.tarde ? pl('Tarde') : pl('A tiempo')}`]])}
+      <table class="kv"><tr><td class="k">Colaborador</td><td>${esc(i.full_name)}</td><td class="k">Documento</td><td>${esc(i.documento || '—')}</td></tr>
+        <tr><td class="k">Área / Proceso</td><td>${esc(i.area || '—')}</td><td class="k">Teléfono</td><td>${esc(i.telefono || '—')}</td></tr>
+        <tr><td class="k">Placa</td><td><span class="plate">${esc(i.placa)}</span></td><td class="k">Marca / Modelo</td><td>${esc(i.marca || '—')} ${i.modelo ? '· ' + esc(i.modelo) : ''}</td></tr></table>
+      <div class="res ${resClass(i.resultado)}"><b>${esc(i.resultado.toUpperCase())}</b><span class="al">${esc(i.alerta || '')}${i.criticas.length ? `<br><b style="font-size:9pt">Fallas críticas:</b> ${i.criticas.map(k => esc(labelOf(k))).join(', ')}` : ''}</span></div>
+      <h2>Verificación</h2>
+      <div class="two">${tbl(left)}${tbl(right)}</div>
+      <h2>Hallazgos y observaciones</h2>
+      <table class="kv"><tr><td class="k">Hallazgo identificado</td><td colspan="3">${esc(i.hallazgo || 'Sin hallazgos')}</td></tr>
+        <tr><td class="k">Tipo de hallazgo</td><td>${esc(i.tipo_hallazgo)}</td><td class="k">Responsable de inspección</td><td>${esc(i.responsable || '—')}</td></tr>
+        <tr><td class="k">Observaciones</td><td colspan="3">${esc(i.observaciones || '—')}</td></tr>
+        ${h ? `<tr><td class="k">Acción requerida</td><td colspan="3">${esc(h.accion_requerida || '—')}</td></tr>
+        <tr><td class="k">Fecha compromiso</td><td>${fF(h.fecha_compromiso)}</td><td class="k">Estado del hallazgo</td><td>${pl(h.estado)}</td></tr>` : ''}</table>
+      <div class="crit-txt"><b>Criterios:</b> <b>Apto</b>: todas las verificaciones cumplen y no hay hallazgos críticos. <b>Apto con observaciones</b>: hallazgos menores que no afectan directamente la seguridad. <b>No apto</b>: frenos defectuosos, llantas en mal estado, luces principales fuera de servicio, casco deteriorado, documentación vencida o hallazgo crítico.</div>
+      <div class="sig"><div>${esc(i.full_name)}<small>Colaborador · ${esc(i.documento ? 'CC ' + i.documento : '')}</small></div><div>${esc(i.responsable || '&nbsp;')}<small>Responsable de inspección</small></div></div>
+      ${footer(`Registrado electrónicamente el ${esc(i.registrado)} (hora Colombia)`)}`;
+  }
+
+  // ================= REPORTE DEL DÍA =================
+  async function dia() {
+    const d = await api('/api/admin/reporte-diario?fecha=' + encodeURIComponent(P.fecha || ''));
+    const r = d.resumen, cumpl = r.activos ? Math.round(r.diligenciados / r.activos * 1000) / 10 : null;
+    document.title = `Reporte diario ${d.fecha}`;
+    const noAptas = d.filas.filter(f => f.inspeccion && f.inspeccion.resultado === 'No Apto');
+    return `${header('Reporte general de inspecciones del día', esc(fL(d.fecha)[0].toUpperCase() + fL(d.fecha).slice(1)), [
+      ['Fecha', fF(d.fecha)], ['Hora límite', h12(d.settings.hora_limite)], ['Día', d.dia_laboral ? 'Laboral' : (d.festivo ? 'Festivo: ' + esc(d.festivo) : 'No laboral')]])}
+      ${kp([[r.activos, 'Mensajeros activos'], [`${r.diligenciados}`, `Diligenciaron (${pct(cumpl)})`, tone(cumpl)], [r.a_tiempo, 'A tiempo', 'ok'], [r.tardios, 'Tarde', r.tardios ? 'warn' : ''],
+        [r.no_diligenciaron, 'No diligenciaron', r.no_diligenciaron ? 'bad' : 'ok'], [r.aptos, 'Aptas', 'ok'], [r.observaciones, 'Con observaciones', r.observaciones ? 'warn' : ''], [r.no_aptos, 'NO aptas', r.no_aptos ? 'bad' : 'ok']])}
+      <h2>Detalle por mensajero</h2>
+      <table class="g"><thead><tr><th style="width:4%">#</th><th>Mensajero</th><th style="width:10%">Placa</th><th style="width:10%">Hora</th><th style="width:12%">Estado</th><th style="width:15%">Resultado</th><th>Ítems que no cumplen</th></tr></thead><tbody>
+      ${d.filas.map((f, n) => { const i = f.inspeccion; return `<tr><td class="n">${n + 1}</td><td>${esc(f.nombre)}${f.inactivo ? ' <span class="muted small">(inactivo)</span>' : ''}${f.area ? `<div class="small muted">${esc(f.area)}</div>` : ''}</td>
+        <td>${esc(f.placa || '—')}</td><td>${i ? h12(i.hora_local) : '—'}</td><td>${pl(f.estado)}</td><td>${i ? pl(i.resultado) : '—'}</td>
+        <td class="small">${i && i.fallas.length ? i.fallas.map(k => (i.criticas.includes(k) ? '<b>' : '') + esc(labelOf(k)) + (i.criticas.includes(k) ? '</b>' : '')).join(', ') : '—'}</td></tr>`; }).join('') || '<tr><td colspan="7" class="c muted">No hay mensajeros activos.</td></tr>'}
+      </tbody></table>
+      ${noAptas.length ? `<h2>Motocicletas NO aptas</h2><table class="g"><thead><tr><th>Mensajero</th><th style="width:10%">Placa</th><th>Hallazgo</th><th>Observaciones</th></tr></thead><tbody>
+        ${noAptas.map(f => `<tr><td>${esc(f.nombre)}</td><td>${esc(f.placa)}</td><td>${esc(f.inspeccion.hallazgo || '')}</td><td>${esc(f.inspeccion.observaciones || '—')}</td></tr>`).join('')}</tbody></table>` : ''}
+      <h2>Hallazgos registrados</h2>
+      ${d.hallazgos.length ? `<table class="g"><thead><tr><th>Mensajero</th><th style="width:9%">Placa</th><th>Hallazgo</th><th style="width:8%">Tipo</th><th>Acción requerida</th><th style="width:11%">Responsable</th><th style="width:10%">Compromiso</th><th style="width:9%">Estado</th></tr></thead><tbody>
+        ${d.hallazgos.map(h => `<tr><td>${esc(h.full_name)}</td><td>${esc(h.placa || '')}</td><td>${esc(h.descripcion)}</td><td>${pl(h.tipo)}</td><td>${esc(h.accion_requerida || '')}</td><td>${esc(h.responsable || '')}</td><td>${fF(h.fecha_compromiso)}</td><td>${pl(h.estado)}</td></tr>`).join('')}</tbody></table>`
+        : '<div class="box muted">Sin hallazgos registrados este día.</div>'}
+      ${d.documentos.length ? `<h2>Documentos legales vencidos o por vencer</h2><table class="g"><thead><tr><th>Mensajero</th><th style="width:10%">Placa</th><th>Documento</th><th style="width:13%">Vence</th><th style="width:22%">Estado</th></tr></thead><tbody>
+        ${d.documentos.map(x => `<tr><td>${esc(x.nombre)}</td><td>${esc(x.placa || '')}</td><td>${esc(x.label)}</td><td>${fF(x.vence)}</td><td>${x.estado === 'vencido' ? `<span class="pl p-bad">Vencido hace ${-x.dias} días</span>` : `<span class="pl p-warn">Vence en ${x.dias} días</span>`}</td></tr>`).join('')}</tbody></table>` : ''}
+      <h2>Observaciones de la revisión</h2><div class="box" style="min-height:50px"></div>
+      <div class="sig"><div>&nbsp;<small>Revisado por</small></div><div>&nbsp;<small>Cargo / Firma</small></div></div>
+      ${footer()}`;
+  }
+
+  // ================= REPORTE DEL MENSAJERO =================
+  async function mensajero() {
+    const p = await api(`/api/admin/mensajeros/${encodeURIComponent(P.id)}/perfil?from=${encodeURIComponent(P.from || '')}&to=${encodeURIComponent(P.to || '')}`);
+    const u = p.usuario, s = p.stats;
+    document.title = `Reporte ${u.full_name} ${p.rango.from} a ${p.rango.to}`;
+    const pad = (p.dias[0].dow + 6) % 7;
+    const docTxt = d => d.estado === 'sin_fecha' ? '<span class="pl p-na">Sin fecha</span>' : d.estado === 'vencido' ? `<span class="pl p-bad">Vencido hace ${-d.dias} días</span>`
+      : d.estado === 'por_vencer' ? `<span class="pl p-warn">Vence en ${d.dias} días</span>` : `<span class="pl p-ok">Vigente (${d.dias} días)</span>`;
+    return `${header('Reporte de inspecciones por mensajero', `${esc(u.full_name)} · del ${fF(p.rango.from)} al ${fF(p.rango.to)}`, [
+      ['Desde', fF(p.rango.from)], ['Hasta', fF(p.rango.to)], ['Estado', u.active ? 'Activo' : 'Inactivo']])}
+      <table class="kv"><tr><td class="k">Colaborador</td><td>${esc(u.full_name)}</td><td class="k">Documento</td><td>${esc(u.documento || '—')}</td><td class="k">Usuario</td><td>${esc(u.username)}</td></tr>
+        <tr><td class="k">Área / Proceso</td><td>${esc(u.area || '—')}</td><td class="k">Teléfono</td><td>${esc(u.telefono || '—')}</td><td class="k">Responsable</td><td>${esc(u.responsable || '—')}</td></tr>
+        <tr><td class="k">Placa</td><td>${u.placa ? `<span class="plate">${esc(u.placa)}</span>` : '—'}</td><td class="k">Marca</td><td>${esc(u.marca || '—')}</td><td class="k">Modelo</td><td>${esc(u.modelo || '—')}</td></tr></table>
+      <h2>Documentos legales</h2>
+      <table class="g"><thead><tr><th>Documento</th><th style="width:20%">Vencimiento</th><th style="width:30%">Estado</th></tr></thead><tbody>
+        ${p.documentos.map(d => `<tr><td>${esc(d.label)}</td><td>${fF(d.vence)}</td><td>${docTxt(d)}</td></tr>`).join('')}</tbody></table>
+      <h2>Indicadores del periodo</h2>
+      ${kp([[pct(s.cumplimiento), `Cumplimiento (${s.hechos}/${s.esperados})`, tone(s.cumplimiento)], [pct(s.puntualidad), 'Puntualidad', tone(s.puntualidad)], [s.faltantes, 'Días sin diligenciar', s.faltantes ? 'bad' : 'ok'],
+        [s.tardios, 'Tardías', s.tardios ? 'warn' : ''], [s.aptos, 'Aptas', 'ok'], [s.observaciones, 'Con observaciones', s.observaciones ? 'warn' : ''], [s.no_aptos, 'NO aptas', s.no_aptos ? 'bad' : 'ok']])}
+      <div class="two avoid" style="grid-template-columns:1fr 1.4fr;margin-top:8px">
+        <div><h2 style="margin-top:0">Calendario</h2><div class="cal">${['L', 'M', 'M', 'J', 'V', 'S', 'D'].map(x => `<span class="h">${x}</span>`).join('')}${'<span></span>'.repeat(pad)}${p.dias.map(d => `<span class="${d.estado}${d.resultado === 'No Apto' ? ' na' : ''}">${+d.fecha.slice(8)}</span>`).join('')}</div>
+          <div class="leg"><span><i style="background:#16a34a"></i>A tiempo</span><span><i style="background:#f59e0b"></i>Tarde</span><span><i style="background:#fecaca"></i>No diligenció</span><span><i style="background:#f1f5f9"></i>No laboral</span><span><i style="outline:2px solid #dc2626"></i>No apta</span></div></div>
+        <div><h2 style="margin-top:0">Ítems que más fallaron</h2>${p.top_fallas.length ? (() => { const mx = p.top_fallas[0].n; return `<table class="g"><tbody>${p.top_fallas.slice(0, 8).map(f => `<tr><td style="width:45%">${esc(f.label)}</td><td><div class="bar"><i class="${META.checks.find(c => c.key === f.key)?.critical ? 'bad' : ''}" style="width:${f.n / mx * 100}%"></i></div></td><td class="n" style="width:10%">${f.n}</td></tr>`).join('')}</tbody></table>`; })() : '<div class="box muted">Sin fallas en el periodo.</div>'}</div>
+      </div>
+      <h2>Inspecciones (${p.inspecciones.length})</h2>
+      ${p.inspecciones.length ? `<table class="g"><thead><tr><th style="width:12%">Fecha</th><th style="width:10%">Hora</th><th style="width:10%">Estado</th><th style="width:15%">Resultado</th><th>Ítems que no cumplen</th><th>Observaciones</th></tr></thead><tbody>
+        ${p.inspecciones.map(i => `<tr><td>${fF(i.fecha)}</td><td>${h12(i.hora_local)}</td><td>${pl(i.tarde ? 'Tarde' : 'A tiempo')}</td><td>${pl(i.resultado)}</td><td class="small">${i.fallas.map(k => esc(labelOf(k))).join(', ') || '—'}</td><td class="small">${esc(i.observaciones || '')}</td></tr>`).join('')}</tbody></table>`
+        : '<div class="box muted">Sin inspecciones en el periodo.</div>'}
+      ${p.dias.some(d => d.estado === 'falta') ? `<h2>Días sin diligenciar</h2><div class="box small">${p.dias.filter(d => d.estado === 'falta').map(d => fF(d.fecha)).join(' · ')}</div>` : ''}
+      <h2>Hallazgos</h2>
+      ${p.hallazgos.length ? `<table class="g"><thead><tr><th style="width:11%">Fecha</th><th>Hallazgo</th><th style="width:8%">Tipo</th><th>Acción requerida</th><th style="width:11%">Compromiso</th><th style="width:10%">Estado</th></tr></thead><tbody>
+        ${p.hallazgos.map(h => `<tr><td>${fF(h.fecha)}</td><td>${esc(h.descripcion)}</td><td>${pl(h.tipo)}</td><td>${esc(h.accion_requerida || '')}</td><td>${fF(h.fecha_compromiso)}</td><td>${pl(h.estado)}</td></tr>`).join('')}</tbody></table>`
+        : '<div class="box muted">Sin hallazgos.</div>'}
+      <div class="sig"><div>${esc(u.full_name)}<small>Colaborador</small></div><div>${esc(u.responsable || '&nbsp;')}<small>Responsable</small></div></div>
+      ${footer()}`;
+  }
+
+  // ================= REPORTE DEL PERIODO =================
+  async function periodo() {
+    const d = await api(`/api/admin/dashboard?from=${encodeURIComponent(P.from || '')}&to=${encodeURIComponent(P.to || '')}`);
+    const k = d.kpis, R = d.resultados, tot = k.total_inspecciones || 1;
+    document.title = `Reporte ${d.rango.from} a ${d.rango.to}`;
+    const mx = Math.max(1, ...d.top_fallas.map(f => f.n));
+    return `${header('Reporte consolidado de inspecciones preoperacionales', `Del ${fL(d.rango.from)} al ${fL(d.rango.to)}`, [
+      ['Desde', fF(d.rango.from)], ['Hasta', fF(d.rango.to)], ['Mensajeros', String(d.hoy.activos)]])}
+      <h2>Indicadores</h2>
+      ${kp([[pct(k.cumplimiento), `Cumplimiento (${k.hechos}/${k.esperados})`, tone(k.cumplimiento)], [pct(k.a_tiempo), 'A tiempo', tone(k.a_tiempo)], [k.faltantes, 'Días-mensajero sin inspección', k.faltantes ? 'bad' : 'ok'], [k.tardios, 'Tardías', k.tardios ? 'warn' : '']])}
+      ${kp([[k.total_inspecciones, 'Inspecciones registradas'], [`${k.no_aptos}`, `NO aptas (${pct(k.tasa_no_apto)})`, k.no_aptos ? 'bad' : 'ok'], [d.hallazgos.abiertos + d.hallazgos.en_proceso, `Hallazgos abiertos · ${d.hallazgos.vencidos} vencidos`, d.hallazgos.vencidos ? 'bad' : ''], [d.documentos.vencidos, `Documentos vencidos · ${d.documentos.por_vencer} por vencer`, d.documentos.vencidos ? 'bad' : 'ok']])}
+      <div class="two avoid">
+        <div><h2>Resultados</h2><table class="g"><thead><tr><th>Resultado</th><th class="n">Cantidad</th><th class="n">%</th></tr></thead><tbody>
+          ${['Apto', 'Apto con Observaciones', 'No Apto'].map(x => `<tr><td>${pl(x)}</td><td class="n">${R[x]}</td><td class="n">${Math.round(R[x] / tot * 1000) / 10}%</td></tr>`).join('')}</tbody></table></div>
+        <div><h2>Ítems que más fallan</h2>${d.top_fallas.length ? `<table class="g"><tbody>${d.top_fallas.map(f => `<tr><td style="width:48%">${esc(f.label)}${f.critico ? '<span class="crit">CRÍTICO</span>' : ''}</td><td><div class="bar"><i class="${f.critico ? 'bad' : ''}" style="width:${f.n / mx * 100}%"></i></div></td><td class="n" style="width:10%">${f.n}</td></tr>`).join('')}</tbody></table>` : '<div class="box muted">Sin fallas.</div>'}</div>
+      </div>
+      <h2>Cumplimiento por mensajero</h2>
+      <table class="g"><thead><tr><th>Mensajero</th><th style="width:10%">Placa</th><th class="n">Esperadas</th><th class="n">Hechas</th><th class="n">Faltantes</th><th class="n">Tardías</th><th class="n">No apto</th><th class="n">Cumplimiento</th></tr></thead><tbody>
+        ${d.ranking.map(r => `<tr><td>${esc(r.nombre)}</td><td>${esc(r.placa || '')}</td><td class="n">${r.esperados}</td><td class="n">${r.hechos}</td><td class="n" style="${r.faltantes ? 'color:#b91c1c;font-weight:700' : ''}">${r.faltantes}</td><td class="n">${r.tardios}</td><td class="n">${r.no_aptos}</td><td class="n"><b>${pct(r.cumplimiento)}</b></td></tr>`).join('')}</tbody></table>
+      <h2>Diligenciamiento diario</h2>
+      <table class="g"><thead><tr><th>Fecha</th><th class="n">Esperadas</th><th class="n">Hechas</th><th class="n">A tiempo</th><th class="n">Tardías</th><th class="n">Faltantes</th><th class="n">Cumplimiento</th></tr></thead><tbody>
+        ${d.serie.map(x => `<tr><td>${fL(x.fecha)}</td><td class="n">${x.esperados}</td><td class="n">${x.hechos}</td><td class="n">${x.hechos - x.tardios}</td><td class="n">${x.tardios}</td><td class="n">${x.esperados - x.hechos}</td><td class="n">${pct(x.esperados ? Math.round(x.hechos / x.esperados * 1000) / 10 : null)}</td></tr>`).join('')}</tbody></table>
+      <div class="sig"><div>&nbsp;<small>Elaborado por</small></div><div>&nbsp;<small>Aprobado por</small></div></div>
+      ${footer()}`;
+  }
+
+  const TIPOS = { inspeccion: ['Inspección', inspeccion], dia: ['Reporte del día', dia], mensajero: ['Reporte de mensajero', mensajero], periodo: ['Reporte del periodo', periodo] };
+  $('pBtn').onclick = () => window.print();
+  $('cBtn').onclick = () => { window.close(); setTimeout(() => history.length > 1 ? history.back() : location.replace('/admin'), 100); };
+
+  (async () => {
+    try {
+      const t = TIPOS[P.tipo];
+      if (!t) throw new Error('Tipo de documento no válido');
+      META = await api('/api/admin/meta');
+      $('doc').innerHTML = await t[1]();
+      $('tbTitle').textContent = t[0];
+      if (P.auto !== '0') setTimeout(() => window.print(), 350);
+    } catch (e) {
+      $('doc').outerHTML = `<div class="err"><b>No se pudo generar el documento</b><p>${esc(e.message)}</p></div>`;
+      $('tbTitle').textContent = 'Error';
+    }
+  })();
+})();

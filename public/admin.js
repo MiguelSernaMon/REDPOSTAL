@@ -29,11 +29,20 @@
     return j;
   }
   const qs = o => Object.entries(o).filter(([, v]) => v !== '' && v != null).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
-  function modal(html) { $('mbody').innerHTML = html; $('modal').classList.remove('hidden'); return $('mbody'); }
+  function modal(html, wide) {
+    $('mbody').innerHTML = html; $('modal').classList.remove('hidden');
+    document.querySelector('.mbox').classList.toggle('wide', !!wide);
+    $('modal').scrollTop = 0;
+    return $('mbody');
+  }
+  const printDoc = params => window.open('/imprimir?' + qs(params), '_blank', 'noopener');
+  const initials = n => String(n || '?').trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase();
+  const plate = p => { const v = String(p || '').toUpperCase(); return v ? `<div class="plate" title="Placa ${esc(v)}"><b>${esc(v.slice(0, 3))}</b><b>${esc(v.slice(3))}</b><small>COLOMBIA</small></div>` : '<div class="plate none">SIN<br>PLACA</div>'; };
   function closeModal() { $('modal').classList.add('hidden'); $('mbody').innerHTML = ''; }
   $('mx').onclick = closeModal;
   $('modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+  const ask = o => new Promise(res => uiDialog(o, res));
   const formData = f => Object.fromEntries(new FormData(f).entries());
 
   function rangeBar(extra = '') {
@@ -73,7 +82,11 @@
   // RESUMEN
   // =====================================================================
   async function resumen() {
-    main.innerHTML = rangeBar(`<button class="btn sm sec" id="rf" style="align-self:center">↻ Actualizar</button>`) + '<div id="dash"><p class="muted">Cargando…</p></div>';
+    main.innerHTML = rangeBar(`<button class="btn sm sec" id="rf" style="align-self:center">↻ Actualizar</button>
+      <span class="grow"></span><button class="btn sm sec" id="prDay" style="align-self:center">🖨 Reporte del día</button>
+      <button class="btn sm sec" id="prPer" style="align-self:center">🖨 Reporte del periodo</button>`) + '<div id="dash"><p class="muted">Cargando…</p></div>';
+    $('prPer').onclick = () => printDoc({ tipo: 'periodo', ...RANGE });
+    $('prDay').onclick = printDayDialog;
     const load = async () => {
       const d = await api('GET', '/api/admin/dashboard?' + qs(RANGE));
       renderDash(d);
@@ -81,6 +94,14 @@
     bindRange(load); $('rf').onclick = load;
     await load();
     refreshTimer = setInterval(() => { if (!document.hidden && TAB === 'resumen' && $('modal').classList.contains('hidden')) load().catch(() => {}); }, 120000);
+  }
+
+  async function printDayDialog() {
+    const f = await ask({ tone: 'info', icon: '🖨', title: 'Reporte general del día',
+      message: 'Elige el día que quieres imprimir.', input: { label: 'Fecha', type: 'date', value: META.hoy.date },
+      validate: v => !/^\d{4}-\d{2}-\d{2}$/.test(v) ? 'Elige una fecha' : v > META.hoy.date ? 'No puede ser una fecha futura' : '',
+      confirmText: 'Imprimir' });
+    if (f) printDoc({ tipo: 'dia', fecha: f });
   }
 
   function renderDash(d) {
@@ -113,7 +134,7 @@
           <div class="kpi ${h.con_observaciones ? 'warn' : ''}"><div class="v">${h.con_observaciones}</div><div class="l">Aptas con observaciones</div></div>
         </div>
         <div class="grid2">
-          <div><b>Pendientes de diligenciar</b>${h.pendientes.length ? `<ul class="list">${h.pendientes.map(p => `<li><span>${esc(p.nombre)} <span class="muted small">${esc(p.placa || '')}</span></span>
+          <div><b>Pendientes de diligenciar</b>${h.pendientes.length ? `<ul class="list">${h.pendientes.map(p => `<li><span class="link" data-pend="${p.id}">${esc(p.nombre)} <span class="muted small">${esc(p.placa || '')}</span></span>
             <span>${p.telefono ? `<a class="btn sm sec" href="tel:${esc(p.telefono)}">📞</a> ${wa(p.telefono) ? `<a class="btn sm sec" target="_blank" rel="noopener" href="${wa(p.telefono)}">WhatsApp</a>` : ''}` : '<span class="muted small">sin teléfono</span>'}</span></li>`).join('')}</ul>` : '<p class="muted small">Ninguno.</p>'}</div>
           <div><b>Motos NO aptas hoy</b>${h.no_aptos.length ? `<ul class="list">${h.no_aptos.map(p => `<li><span>${esc(p.nombre)} <span class="muted small">${esc(p.placa)}</span></span><span class="small muted">${h12(p.hora)}</span></li>`).join('')}</ul>` : '<p class="muted small">Ninguna.</p>'}</div>
         </div>
@@ -142,9 +163,11 @@
 
       <section class="card"><h3>Cumplimiento por mensajero</h3><div class="tscroll"><table class="t">
         <thead><tr><th>Mensajero</th><th>Placa</th><th class="num">Esperadas</th><th class="num">Hechas</th><th class="num">Faltantes</th><th class="num">Tardías</th><th class="num">No apto</th><th class="num">Cumplimiento</th></tr></thead>
-        <tbody>${d.ranking.map(r => `<tr><td>${esc(r.nombre)}</td><td>${esc(r.placa || '')}</td><td class="num">${r.esperados}</td><td class="num">${r.hechos}</td>
+        <tbody>${d.ranking.map(r => `<tr class="click" data-pf="${r.id}"><td>${esc(r.nombre)}</td><td>${esc(r.placa || '')}</td><td class="num">${r.esperados}</td><td class="num">${r.hechos}</td>
           <td class="num" style="${r.faltantes ? 'color:var(--bad);font-weight:700' : ''}">${r.faltantes}</td><td class="num" style="${r.tardios ? 'color:var(--warn)' : ''}">${r.tardios}</td>
           <td class="num" style="${r.no_aptos ? 'color:var(--bad)' : ''}">${r.no_aptos}</td><td class="num">${pct(r.cumplimiento)}</td></tr>`).join('') || '<tr><td colspan="8" class="empty">No hay mensajeros activos.</td></tr>'}</tbody></table></div></section>`;
+    document.querySelectorAll('#dash [data-pf]').forEach(tr => tr.onclick = () => showProfile(Number(tr.dataset.pf)));
+    document.querySelectorAll('#dash [data-pend]').forEach(el => el.onclick = () => showProfile(Number(el.dataset.pend)));
   }
 
   // =====================================================================
@@ -226,11 +249,13 @@
       $('xls').href = '/api/admin/export.xlsx?' + qs({ ...RANGE, user_id: F.user_id, resultado: F.resultado, placa: F.placa, tarde: F.tarde });
       const d = await api('GET', '/api/admin/inspecciones?' + qs(params));
       $('it').innerHTML = `<section class="card"><div class="muted small" style="margin-bottom:6px">${d.total} inspección(es) · ${fF(d.rango.from)} a ${fF(d.rango.to)}</div><div class="tscroll"><table class="t">
-        <thead><tr><th>Fecha</th><th>Hora</th><th>Mensajero</th><th>Placa</th><th>Resultado</th><th>Fallas</th></tr></thead>
+        <thead><tr><th>Fecha</th><th>Hora</th><th>Mensajero</th><th>Placa</th><th>Resultado</th><th>Fallas</th><th></th></tr></thead>
         <tbody>${d.rows.map(r => `<tr class="click" data-id="${r.id}"><td>${fF(r.fecha)}</td><td>${h12(r.hora_local)}${r.tarde ? ' <span class="pill p-warn">Tarde</span>' : ''}</td>
-          <td>${esc(r.full_name)}</td><td>${esc(r.placa)}</td><td>${pill(r.resultado)}</td><td class="small">${r.fallas.length ? r.fallas.map(k => esc(labelOf(k))).join(', ') : '<span class="muted">—</span>'}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">Sin inspecciones.</td></tr>'}</tbody></table></div>
+          <td>${esc(r.full_name)}</td><td>${esc(r.placa)}</td><td>${pill(r.resultado)}</td><td class="small">${r.fallas.length ? r.fallas.map(k => esc(labelOf(k))).join(', ') : '<span class="muted">—</span>'}</td>
+          <td><button class="btn sm sec" data-pr="${r.id}" title="Imprimir">🖨</button></td></tr>`).join('') || '<tr><td colspan="7" class="empty">Sin inspecciones.</td></tr>'}</tbody></table></div>
         <div class="actions">${F.offset > 0 ? '<button class="btn sm sec" id="prev">← Anteriores</button>' : ''}${F.offset + 50 < d.total ? '<button class="btn sm sec" id="next">Siguientes →</button>' : ''}</div></section>`;
-      $('it').querySelectorAll('tr[data-id]').forEach(tr => tr.onclick = () => showInspection(tr.dataset.id, load));
+      $('it').querySelectorAll('tr[data-id]').forEach(tr => tr.onclick = e => { if (e.target.closest('[data-pr]')) return; showInspection(tr.dataset.id, load); });
+      $('it').querySelectorAll('[data-pr]').forEach(b => b.onclick = () => printDoc({ tipo: 'inspeccion', id: b.dataset.pr }));
       if ($('prev')) $('prev').onclick = () => { F.offset -= 50; load(); };
       if ($('next')) $('next').onclick = () => { F.offset += 50; load(); };
     };
@@ -242,18 +267,23 @@
   }
   const labelOf = k => (META.checks.find(c => c.key === k) || {}).label || k;
 
-  async function showInspection(id, after) {
+  async function showInspection(id, after, back) {
     const i = await api('GET', '/api/admin/inspecciones/' + id);
-    const b = modal(`<h2>Inspección · ${esc(i.full_name)}</h2>
+    const b = modal(`${back ? '<button class="btn sm sec back" id="bkI">← Volver</button>' : ''}<h2>Inspección · ${esc(i.full_name)}</h2>
       <dl class="dl"><dt>Fecha</dt><dd>${fF(i.fecha)} · ${h12(i.hora_local)} ${i.tarde ? '<span class="pill p-warn">Tardía</span>' : '<span class="pill p-ok">A tiempo</span>'}</dd>
       <dt>Área / Proceso</dt><dd>${esc(i.area || '—')}</dd><dt>Moto</dt><dd><b>${esc(i.placa)}</b> ${esc(i.marca || '')} ${esc(i.modelo || '')}</dd>
       <dt>Resultado</dt><dd>${pill(i.resultado)} · ${esc(i.alerta || '')}</dd><dt>Tipo de hallazgo</dt><dd>${esc(i.tipo_hallazgo)}</dd>
       <dt>Hallazgo</dt><dd>${esc(i.hallazgo || '—')}</dd><dt>Observaciones</dt><dd>${esc(i.observaciones || '—')}</dd><dt>Responsable</dt><dd>${esc(i.responsable || '—')}</dd></dl>
       <div class="ckgrid">${META.checks.map(c => { const v = i.checks[c.key]; return `<div><span>${esc(c.label)}</span><b style="color:${v === 'No Cumple' ? 'var(--bad)' : v === 'Cumple' ? 'var(--ok)' : 'var(--na)'}">${esc(v || '—')}</b></div>`; }).join('')}</div>
-      <div class="actions"><button class="btn sm danger" id="delI">Eliminar inspección</button><button class="btn sm sec" id="clI">Cerrar</button></div>`);
+      <div class="actions"><button class="btn sm danger" id="delI">Eliminar inspección</button><span style="flex:1"></span><button class="btn sm sec" id="clI">Cerrar</button><button class="btn sm" id="prI">🖨 Imprimir</button></div>`);
     b.querySelector('#clI').onclick = closeModal;
+    b.querySelector('#prI').onclick = () => printDoc({ tipo: 'inspeccion', id });
+    if (back) b.querySelector('#bkI').onclick = back;
     b.querySelector('#delI').onclick = async () => {
-      if (!confirm('¿Eliminar esta inspección? El mensajero podrá diligenciarla de nuevo ese día si es hoy. Esta acción no se puede deshacer.')) return;
+      const ok = await ask({ tone: 'danger', icon: '🗑', title: '¿Eliminar esta inspección?',
+        message: `${i.full_name} · ${fF(i.fecha)}\nSi es de hoy, el mensajero podrá diligenciarla de nuevo. Esta acción no se puede deshacer.`,
+        cancelText: 'Cancelar', confirmText: 'Sí, eliminar' });
+      if (!ok) return;
       await api('DELETE', '/api/admin/inspecciones/' + id); closeModal(); toast('Inspección eliminada'); after && after();
     };
   }
@@ -314,16 +344,75 @@
       const list = rows.filter(u => !f || [u.full_name, u.username, u.placa].join(' ').toLowerCase().includes(f));
       $('ul').innerHTML = `<section class="card"><div class="muted small">${rows.filter(u => u.active).length} activos · ${rows.length} en total</div><div class="tscroll"><table class="t">
         <thead><tr><th>Mensajero</th><th>Usuario</th><th>Placa</th><th>Teléfono</th><th>Documentos</th><th>Hoy</th><th>Última</th><th>Estado</th></tr></thead>
-        <tbody>${list.map(u => `<tr class="click" data-id="${u.id}" style="${u.active ? '' : 'opacity:.55'}"><td><b>${esc(u.full_name)}</b><div class="small muted">${esc(u.area || '')}</div></td>
-          <td>${esc(u.username)}</td><td>${esc(u.placa || '—')}</td><td>${esc(u.telefono || '—')}</td>
+        <tbody>${list.map(u => `<tr class="click" data-id="${u.id}" style="${u.active ? '' : 'opacity:.55'}"><td><div class="who"><span class="av sm">${esc(initials(u.full_name))}</span><div><b>${esc(u.full_name)}</b><div class="small muted">${esc(u.area || '')}</div></div></div></td>
+          <td>${esc(u.username)}</td><td>${u.placa ? `<span class="mini-plate">${esc(u.placa)}</span>` : '—'}</td><td>${esc(u.telefono || '—')}</td>
           <td>${u.documentos.map(d => `<span class="pill ${DOC_PILL[d.estado]}" title="${esc(d.label)}: ${d.vence ? fF(d.vence) : 'sin fecha'}">${DOC_SHORT[d.label]}</span>`).join(' ')}</td>
           <td>${u.hizo_hoy ? '<span class="pill p-ok">✓</span>' : '<span class="pill p-na">—</span>'}</td><td>${fF(u.ultima_inspeccion)}</td>
           <td>${u.active ? '<span class="pill p-ok">Activo</span>' : '<span class="pill p-na">Inactivo</span>'}</td></tr>`).join('') || '<tr><td colspan="8" class="empty">Aún no hay mensajeros. Crea el primero.</td></tr>'}</tbody></table></div></section>`;
-      $('ul').querySelectorAll('tr[data-id]').forEach(tr => tr.onclick = () => editUser(rows.find(u => String(u.id) === tr.dataset.id), mensajeros));
+      $('ul').querySelectorAll('tr[data-id]').forEach(tr => tr.onclick = () => showProfile(Number(tr.dataset.id)));
     };
     $('us').oninput = e => { filter = e.target.value; draw(); };
     $('newU').onclick = () => editUser(null, mensajeros);
     draw();
+  }
+
+  // ---------- Perfil del mensajero ----------
+  const DOC_TXT = d => d.estado === 'sin_fecha' ? 'Sin fecha registrada' : d.estado === 'vencido' ? `Vencido hace ${-d.dias} día${d.dias === -1 ? '' : 's'}`
+    : d.dias === 0 ? 'Vence hoy' : `${d.estado === 'por_vencer' ? 'Vence en' : 'Vigente ·'} ${d.dias} día${d.dias === 1 ? '' : 's'}`;
+  const DOC_ICON = { 'Licencia de conducción': '🪪', 'SOAT': '🛡', 'Revisión tecnomecánica': '🔧' };
+  const CAL_TXT = { ok: 'A tiempo', tarde: 'Tarde', falta: 'No diligenció', libre: 'No laboral', pendiente: 'Pendiente', futuro: '' };
+
+  async function showProfile(uid, dias = 30) {
+    const to = META.hoy.date, from = addDays(to, -(dias - 1));
+    const p = await api('GET', `/api/admin/mensajeros/${uid}/perfil?from=${from}&to=${to}`);
+    const u = p.usuario, s = p.stats;
+    const tone = v => v == null ? '' : v >= 95 ? 'ok' : v >= 80 ? 'warn' : 'bad';
+    const pad = (p.dias[0].dow + 6) % 7;
+    const cal = `<div class="cal">${['L', 'M', 'M', 'J', 'V', 'S', 'D'].map(x => `<span class="ch">${x}</span>`).join('')}${'<span></span>'.repeat(pad)}${p.dias.map(d =>
+      `<span class="cd ${d.estado}${d.resultado === 'No Apto' ? ' na' : d.resultado === 'Apto con Observaciones' ? ' obs' : ''}${d.inspection_id ? ' click' : ''}" ${d.inspection_id ? `data-i="${d.inspection_id}"` : ''}
+        title="${fF(d.fecha)}${d.festivo ? ' · ' + esc(d.festivo) : ''}${CAL_TXT[d.estado] ? ' · ' + CAL_TXT[d.estado] : ''}${d.resultado ? ' · ' + d.resultado : ''}">${+d.fecha.slice(8)}</span>`).join('')}</div>
+      <div class="legend"><span><i style="background:var(--ok)"></i>A tiempo</span><span><i style="background:#e8a33d"></i>Tarde</span><span><i style="background:#f1b4b4"></i>No diligenció</span><span><i style="background:#eef1f5;border:1px solid #d5dbe3"></i>No laboral</span><span><i style="background:#fff;box-shadow:inset 0 0 0 2px var(--bad)"></i>Moto no apta</span></div>`;
+    const tel = u.telefono ? `<a class="btn sm sec" href="tel:${esc(u.telefono)}">📞 Llamar</a>${wa(u.telefono) ? `<a class="btn sm sec" target="_blank" rel="noopener" href="${wa(u.telefono)}">WhatsApp</a>` : ''}` : '';
+    const b = modal(`
+      <div class="pf-head">
+        <span class="av">${esc(initials(u.full_name))}</span>
+        <div class="pf-id"><h2>${esc(u.full_name)}</h2>
+          <div class="muted small">@${esc(u.username)}${u.documento ? ' · CC ' + esc(u.documento) : ''}${u.area ? ' · ' + esc(u.area) : ''}</div>
+          <div class="pf-tags">${u.active ? '<span class="pill p-ok">Activo</span>' : '<span class="pill p-na">Inactivo</span>'}
+            ${u.responsable ? `<span class="pill p-na">Responsable: ${esc(u.responsable)}</span>` : ''}
+            <span class="pill p-na">Última inspección: ${fF(p.ultima_inspeccion)}</span></div>
+        </div>
+        <div class="pf-act">${tel}<button class="btn sm sec" id="pfEdit">✏️ Editar</button><button class="btn sm" id="pfPrint">🖨 Imprimir</button></div>
+      </div>
+
+      <div class="pf-grid">
+        <div class="pf-moto">${plate(u.placa)}<div><b>${esc(u.marca || 'Marca sin registrar')}</b><div class="muted small">${u.modelo ? 'Modelo ' + esc(u.modelo) : 'Modelo sin registrar'}</div></div></div>
+        ${p.documentos.map(d => `<div class="pf-doc ${d.estado}"><div class="small muted">${DOC_ICON[d.label] || ''} ${esc(d.label)}</div><b>${d.vence ? fF(d.vence) : '—'}</b><div class="small">${DOC_TXT(d)}</div></div>`).join('')}
+      </div>
+
+      <div class="pf-bar"><h3>Últimos ${dias} días</h3><div class="chips">${[30, 60, 90].map(n => `<button class="chip ${n === dias ? 'on' : ''}" data-d="${n}">${n} días</button>`).join('')}</div></div>
+      <div class="kpis pf-kpis">
+        <div class="kpi ${tone(s.cumplimiento)}"><div class="v">${pct(s.cumplimiento)}</div><div class="l">Cumplimiento (${s.hechos}/${s.esperados})</div></div>
+        <div class="kpi ${tone(s.puntualidad)}"><div class="v">${pct(s.puntualidad)}</div><div class="l">Puntualidad · ${s.tardios} tarde</div></div>
+        <div class="kpi ${s.faltantes ? 'bad' : 'ok'}"><div class="v">${s.faltantes}</div><div class="l">Días sin diligenciar</div></div>
+        <div class="kpi ${s.no_aptos ? 'bad' : 'ok'}"><div class="v">${s.no_aptos}</div><div class="l">No apto · ${s.observaciones} con obs.</div></div>
+      </div>
+
+      <div class="grid2">
+        <section><h3>Calendario</h3>${cal}
+          ${p.top_fallas.length ? `<h3 style="margin-top:14px">Ítems que más le fallan</h3><div class="chips">${p.top_fallas.map(f => `<span class="pill p-bad">${esc(f.label)} · ${f.n}</span>`).join('')}</div>` : ''}</section>
+        <section><h3>Inspecciones recientes</h3>
+          ${p.inspecciones.length ? `<ul class="list pf-list">${p.inspecciones.slice(0, 8).map(i => `<li class="click" data-i="${i.id}"><span>${fF(i.fecha)} <span class="muted small">${h12(i.hora_local)}${i.tarde ? ' · tarde' : ''}</span>${i.fallas.length ? `<div class="small" style="color:var(--bad)">${i.fallas.map(k => esc(labelOf(k))).join(', ')}</div>` : ''}</span>${pill(i.resultado)}</li>`).join('')}</ul>` : '<p class="muted small">Sin inspecciones en el periodo.</p>'}
+          <h3 style="margin-top:14px">Hallazgos</h3>
+          ${p.hallazgos.length ? `<ul class="list pf-list">${p.hallazgos.slice(0, 6).map(h => `<li class="click" data-h="${h.id}"><span>${esc(h.descripcion)}<div class="small muted">${fF(h.fecha)} · compromiso ${fF(h.fecha_compromiso)}</div></span><span class="pill ${h.estado === 'Cerrado' ? 'p-ok' : h.estado === 'En proceso' ? 'p-warn' : 'p-bad'}">${h.estado}</span></li>`).join('')}</ul>` : '<p class="muted small">Sin hallazgos.</p>'}
+        </section>
+      </div>`, true);
+    const again = () => showProfile(uid, dias).catch(() => closeModal());
+    b.querySelectorAll('[data-d]').forEach(x => x.onclick = () => showProfile(uid, Number(x.dataset.d)));
+    b.querySelectorAll('[data-i]').forEach(x => x.onclick = () => showInspection(x.dataset.i, null, again));
+    b.querySelectorAll('[data-h]').forEach(x => x.onclick = () => editHallazgo(p.hallazgos.find(h => String(h.id) === x.dataset.h), again));
+    b.querySelector('#pfPrint').onclick = () => printDoc({ tipo: 'mensajero', id: uid, from, to });
+    b.querySelector('#pfEdit').onclick = () => editUser(u, () => { if (TAB === 'mensajeros') mensajeros(); again(); });
   }
 
   function editUser(u, after) {
@@ -369,12 +458,19 @@
     };
     if (!isNew) {
       b.querySelector('#pwU').onclick = async () => {
-        const p = prompt(`Nueva contraseña para ${u.full_name} (mín. 6 caracteres):`);
+        const p = await ask({ tone: 'info', icon: '🔑', title: 'Restablecer contraseña',
+          message: `Escribe la nueva contraseña para ${u.full_name} y compártela con él. Se cerrarán sus sesiones abiertas.`,
+          input: { label: 'Nueva contraseña (mín. 6 caracteres)', type: 'text', placeholder: 'Ej: moto2026' },
+          validate: v => v.length < 6 ? 'Debe tener al menos 6 caracteres' : '',
+          confirmText: 'Guardar contraseña' });
         if (!p) return;
         try { await api('POST', `/api/admin/mensajeros/${u.id}/password`, { password: p }); toast('Contraseña restablecida. Se cerró su sesión en otros dispositivos.', 4000); } catch (er) { toast(er.message); }
       };
       b.querySelector('#delU').onclick = async () => {
-        if (!confirm(`¿Borrar a ${u.full_name}?\n\nSi tiene inspecciones registradas, se conservará su historial (soporte legal) pero el usuario dejará de existir y no podrá ingresar.`)) return;
+        const ok = await ask({ tone: 'danger', icon: '🗑', title: `¿Borrar a ${u.full_name}?`,
+          message: 'Ya no podrá ingresar. Si tiene inspecciones registradas, su historial se conserva como soporte legal.',
+          cancelText: 'Cancelar', confirmText: 'Sí, borrar' });
+        if (!ok) return;
         try {
           const r = await api('DELETE', '/api/admin/mensajeros/' + u.id);
           USERS_CACHE = null; closeModal();
@@ -393,6 +489,7 @@
     main.innerHTML = `<div class="grid2">
       <section class="card"><h3>Reglas de diligenciamiento (hora Colombia)</h3>
         <form id="sf">
+          <label class="f"><span>Nombre de la empresa (aparece en las impresiones)</span><input type="text" name="empresa" value="${esc(s.empresa || '')}" maxlength="120"></label>
           <label class="f"><span>Hora límite para diligenciar</span><input type="time" name="hora_limite" value="${s.hora_limite}" required></label>
           <div class="small muted" style="margin-bottom:4px">Días en que se espera inspección</div>
           <div class="daypick">${[1, 2, 3, 4, 5, 6, 0].map(d => `<label><input type="checkbox" name="dia" value="${d}" ${s.dias_laborales.includes(d) ? 'checked' : ''}>${DIAS[d]}</label>`).join('')}</div>
@@ -420,6 +517,7 @@
       e.preventDefault();
       const f = e.target;
       const body = {
+        empresa: f.empresa.value,
         hora_limite: f.hora_limite.value,
         dias_laborales: [...f.querySelectorAll('input[name=dia]:checked')].map(x => Number(x.value)),
         usar_festivos: f.usar_festivos.checked,

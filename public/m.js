@@ -190,7 +190,18 @@
       return;
     }
     var ev = evaluate(d);
-    if (ev.resultado === 'No Apto' && !confirm('La moto queda NO APTA. No debes salir a ruta hasta corregirla. ¿Enviar inspección?')) return;
+    if (ev.resultado === 'No Apto') {
+      return uiDialog({
+        tone: 'danger', icon: '⛔', title: 'La moto queda NO APTA',
+        message: ev.criticas.length ? 'Estas fallas no te permiten salir a ruta:' : 'Marcaste un hallazgo crítico. No debes salir a ruta hasta corregirlo.',
+        items: ev.criticas.map(function (c) { return c.label; }),
+        cancelText: 'Revisar de nuevo', confirmText: 'Enviar inspección'
+      }, function (ok) { if (ok) send(d); });
+    }
+    send(d);
+  }
+
+  function send(d) {
     sending = true; $('send').disabled = true; $('send').textContent = 'Enviando…';
     delete d.answered;
     api('POST', '/api/inspecciones', d).then(function (j) {
@@ -198,8 +209,9 @@
     }).catch(function (e) {
       if (e.status === 409 && e.data && e.data.inspeccion) { clearDrafts(); return showDone(e.data.inspeccion, true); }
       var offline = e.message === 'Failed to fetch' || !navigator.onLine;
-      toast(offline ? 'Sin señal. Tu inspección quedó guardada en el teléfono; envíala cuando tengas conexión.' : e.message, 5000);
-      if (offline) window.addEventListener('online', function once() { window.removeEventListener('online', once); toast('Conexión recuperada. Enviando…'); submit(); });
+      if (!offline) return uiDialog({ tone: 'warn', title: 'No se pudo enviar', message: e.message, cancelText: null, confirmText: 'Entendido' });
+      uiDialog({ tone: 'warn', icon: '📶', title: 'Sin señal', message: 'Tu inspección quedó guardada en el teléfono. Se enviará sola cuando vuelva la conexión, o toca Enviar de nuevo.', cancelText: null, confirmText: 'Entendido' });
+      window.addEventListener('online', function once() { window.removeEventListener('online', once); if (!sending) { toast('Conexión recuperada. Enviando…'); send(d); } });
     }).then(function () { sending = false; $('send').disabled = false; $('send').textContent = 'Enviar'; });
   }
 

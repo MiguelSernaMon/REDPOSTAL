@@ -44,7 +44,7 @@ function docStatus(u, settings, todayStr) {
     if (!v) estado = 'sin_fecha';
     else if (v < todayStr) estado = 'vencido';
     else if (v <= limit) estado = 'por_vencer';
-    return { ...d, vence: v, estado };
+    return { ...d, vence: v, estado, dias: v ? T.diffDays(todayStr, v) : null };
   });
 }
 
@@ -127,7 +127,8 @@ async function dashboard(fromIn, toIn) {
     FROM hallazgos`, [now.date, from, to]);
 
   const docs = { vencidos: 0, por_vencer: 0, sin_fecha: 0 };
-  for (const u of users) for (const d of docStatus(u, settings, now.date)) if (docs[d.estado] !== undefined) docs[d.estado]++;
+  const DOC_KEY = { vencido: 'vencidos', por_vencer: 'por_vencer', sin_fecha: 'sin_fecha' };
+  for (const u of users) for (const d of docStatus(u, settings, now.date)) if (DOC_KEY[d.estado]) docs[DOC_KEY[d.estado]]++;
 
   const pct = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : null);
   return {
@@ -225,4 +226,102 @@ async function alerts(fromIn, toIn) {
   return { rango: { from, to }, total: out.length, resumen, alertas: out };
 }
 
-module.exports = { dashboard, alerts, docStatus, clampRange, DOCS };
+
+/** Perfil de un mensajero: calendario, indicadores, documentos, inspecciones y hallazgos. */
+async function messengerProfile(uid, fromIn, toIn) {
+  const settings = await getSettings();
+  const { from, to } = clampRange(fromIn, toIn);
+  const now = T.bogota();
+  const { rows: [u] } = await q(`
+    SELECT id, username, full_name, documento, telefono, area, placa, marca, modelo, responsable,
+           licencia_vence, soat_vence, tecno_vence, active, last_login_at, created_at,
+           (created_at AT TIME ZONE 'America/Bogota')::date AS creado,
+           to_char(created_at AT TIME ZONE 'America/Bogota','HH24:MI') AS creado_hhmm
+    FROM users WHERE id=$1 AND role='mensajero' AND deleted_at IS NULL`, [uid]);
+  if (!u) return null;
+  const { rows: insp } = await q(`
+    SELECT id, fecha, hora_local, tarde, resultado, tipo_hallazgo, fallas, hallazgo, placa, observaciones
+    FROM inspections WHERE user_id=$1 AND fecha BETWEEN $2 AND $3 ORDER BY fecha DESC`, [uid, from, to]);
+  const byDate = new Map(insp.map(i => [i.fecha, i]));
+  const dias = [];
+  const st = { esperados: 0, hechos: 0, a_tiempo: 0, tardios: 0, faltantes: 0, no_aptos: 0, observaciones: 0, aptos: 0 };
+  for (const d of T.eachDay(from, to)) {
+    const i = byDate.get(d);
+    const expected = d <= now.date && d >= u.creado && !(d === u.creado && u.creado_hhmm > settings.hora_limite) && T.isWorkday(d, settings);
+    const pend = d === now.date && now.hhmm <= settings.hora_limite;
+    let estado;
+    if (d > now.date) estado = 'futuro';
+    else if (i) estado = i.tarde ? 'tarde' : 'ok';
+    else if (!expected) estado = 'libre';
+    else if (pend) estado = 'pendiente';
+    else estado = 'falta';
+    if (expected && !(pend && !i)) {
+      st.esperados++;
+      if (i) { st.hechos++; i.tarde ? st.tardios++ : st.a_tiempo++; } else st.faltantes++;
+    }
+    dias.push({ fecha: d, dow: T.dow(d), estado, resultado: i ? i.resultado : null, festivo: T.holidayName(d), inspection_id: i ? i.id : null });
+  }
+  const fallas = new Map();
+  for (const i of insp) {
+    if (i.resultado === 'No Apto') st.no_aptos++; else if (i.resultado === 'Apto') st.aptos++; else st.observaciones++;
+    for (const f of i.fallas) fallas.set(f, (fallas.get(f) || 0) + 1);
+  }
+  const pct = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : null);
+  const { rows: hallazgos } = await q(`
+    SELECT id, fecha, placa, descripcion, tipo, accion_requerida, responsable, fecha_compromiso, estado
+    FROM hallazgos WHERE user_id=$1 AND (estado<>'Cerrado' OR fecha BETWEEN $2 AND $3)
+    ORDER BY (estado='Cerrado'), fecha DESC LIMIT 50`, [uid, from, to]);
+  const { rows: [ult] } = await q(`SELECT max(fecha) AS f FROM inspections WHERE user_id=$1`, [uid]);
+  delete u.creado_hhmm;
+  return {
+    rango: { from, to }, hoy: now, settings: { hora_limite: settings.hora_limite, empresa: settings.empresa },
+    usuario: u, ultima_inspeccion: ult.f,
+    documentos: docStatus(u, settings, now.date),
+    stats: { ...st, cumplimiento: pct(st.hechos, st.esperados), puntualidad: pct(st.a_tiempo, st.hechos) },
+    dias, inspecciones: insp, hallazgos,
+    top_fallas: [...fallas.entries()].sort((a, b) => b[1] - a[1]).map(([k, n]) => ({ key: k, label: labelOf(k), n })),
+  };
+}
+
+/** Reporte general de un día. */
+async function dailyReport(fechaIn) {
+  const settings = await getSettings();
+  const now = T.bogota();
+  const fecha = T.isDate(fechaIn) && fechaIn <= now.date ? fechaIn : now.date;
+  const workday = T.isWorkday(fecha, settings);
+  const pend = fecha === now.date && now.hhmm <= settings.hora_limite;
+  const users = (await activeMessengers()).filter(u => u.creado <= fecha);
+  const { rows: insp } = await q(`
+    SELECT i.id, i.user_id, i.hora_local, i.tarde, i.resultado, i.tipo_hallazgo, i.fallas, i.criticas, i.hallazgo, i.placa, i.full_name, i.observaciones
+    FROM inspections i WHERE i.fecha=$1 ORDER BY i.hora_local`, [fecha]);
+  const byUser = new Map(insp.map(i => [i.user_id, i]));
+  const filas = users.map(u => {
+    const i = byUser.get(u.id);
+    byUser.delete(u.id);
+    const estado = i ? (i.tarde ? 'Tarde' : 'A tiempo') : !workday ? 'No laboral' : pend ? 'Pendiente' : 'No diligenció';
+    return { user_id: u.id, nombre: u.full_name, area: u.area, placa: i ? i.placa : u.placa, telefono: u.telefono, estado, inspeccion: i || null };
+  });
+  for (const i of byUser.values()) filas.push({ user_id: i.user_id, nombre: i.full_name, placa: i.placa, estado: i.tarde ? 'Tarde' : 'A tiempo', inspeccion: i, inactivo: true });
+  filas.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+  const { rows: hallazgos } = await q(`
+    SELECT h.id, h.placa, h.descripcion, h.tipo, h.accion_requerida, h.responsable, h.fecha_compromiso, h.estado, u.full_name
+    FROM hallazgos h JOIN users u ON u.id=h.user_id WHERE h.fecha=$1 ORDER BY h.tipo DESC, u.full_name`, [fecha]);
+  const documentos = [];
+  for (const u of users) for (const d of docStatus(u, settings, fecha))
+    if (d.estado === 'vencido' || d.estado === 'por_vencer') documentos.push({ nombre: u.full_name, placa: u.placa, ...d });
+  documentos.sort((a, b) => a.dias - b.dias);
+  const count = e => filas.filter(f => f.estado === e).length;
+  return {
+    fecha, hoy: now, dia_laboral: workday, festivo: T.holidayName(fecha), settings: { hora_limite: settings.hora_limite, empresa: settings.empresa },
+    resumen: {
+      activos: users.length, diligenciados: insp.length, a_tiempo: count('A tiempo'), tardios: count('Tarde'),
+      no_diligenciaron: count('No diligenció'), pendientes: count('Pendiente'),
+      aptos: insp.filter(i => i.resultado === 'Apto').length,
+      observaciones: insp.filter(i => i.resultado === 'Apto con Observaciones').length,
+      no_aptos: insp.filter(i => i.resultado === 'No Apto').length,
+    },
+    filas, hallazgos, documentos,
+  };
+}
+
+module.exports = { dashboard, alerts, docStatus, clampRange, messengerProfile, dailyReport, DOCS };

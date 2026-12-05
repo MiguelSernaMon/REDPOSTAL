@@ -51,6 +51,7 @@ app.get('/', async (req, res) => {
 app.get('/login', page('login.html'));
 app.get('/m', page('m.html'));
 app.get('/admin', page('admin.html'));
+app.get('/imprimir', page('print.html'));
 app.use(express.static(PUB, { maxAge: '7d', index: false }));
 
 app.use('/api', (req, res) => res.status(404).json({ error: 'No encontrado' }));
