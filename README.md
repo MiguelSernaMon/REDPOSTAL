@@ -1,0 +1,103 @@
+# Inspección Preoperacional de Motocicletas
+
+App web para que los mensajeros diligencien a diario el **ANEXO 1 – Formato de inspección preoperacional de motocicletas** desde el celular, con panel de administración, alertas y KPIs en **hora Colombia (America/Bogota)**.
+
+- **Mensajeros** (`/m`): formulario de una sola página, botones grandes Cumple / No cumple / N/A, botón "Todo cumple" por sección, el resultado (Apto / Apto con observaciones / No apto) se calcula en vivo, se guarda un borrador en el teléfono si se cae la señal. Sin frameworks: unos 10 KB de JS+CSS comprimidos.
+- **Administrador** (`/admin`): resumen con KPIs, alertas, inspecciones (con filtros y exportación a Excel en el mismo formato del anexo), hallazgos (acción requerida, responsable, fecha de compromiso, estado), CRUD de mensajeros y ajustes.
+
+## Reglas de negocio (tomadas del formato)
+
+| Resultado | Cuándo |
+|---|---|
+| **No apto** | Al menos un ítem crítico en "No cumple" (licencia, SOAT, tecnomecánica, luz delantera, llantas, freno delantero/trasero, casco, cierre del casco) **o** hallazgo marcado como crítico |
+| **Apto con observaciones** | Algún ítem no crítico en "No cumple" o hallazgo menor |
+| **Apto** | Todo cumple |
+
+- Una inspección por mensajero por día. La fecha y la hora las pone el **servidor** en hora Colombia (el mensajero no puede alterarlas).
+- **Tardía**: enviada después de la hora límite (por defecto 08:00, configurable).
+- Días esperados: los configurados (por defecto lunes a sábado), excluyendo **festivos de Colombia** (se calculan solos con la Ley Emiliani) y las fechas extra que defina el admin.
+- Toda inspección que no sea "Apto" crea automáticamente un **hallazgo** (Resumen de hallazgos). Compromiso: el mismo día si es crítico, +3 días si es menor (configurable).
+
+## Alertas
+
+| Tipo | Severidad |
+|---|---|
+| Moto **no apta** | Alta |
+| **Documento vencido** (licencia, SOAT, tecnomecánica según fechas del perfil) | Alta |
+| Documento reportado "No cumple" en la inspección | Alta |
+| **Incumplimiento reiterado** (3+ días sin diligenciar en el rango) | Alta |
+| Hallazgo con fecha de compromiso vencida | Alta (crítico) / Media |
+| **No diligenció** en un día laboral | Media |
+| Documento por vencer (30 días, configurable) | Media |
+| Diligenciamiento **tardío** | Baja |
+| Documento sin fecha registrada / perfil sin placa | Baja |
+
+## KPIs
+
+Cumplimiento de diligenciamiento (hechas / esperadas), % a tiempo, días-mensajero sin inspección, tardías, tasa de no aptos, hallazgos abiertos y vencidos, documentos vencidos/por vencer, días promedio de cierre de hallazgos, gráfico diario, ítems que más fallan y cumplimiento por mensajero. El bloque **Hoy** muestra quién falta, con botón de llamada y WhatsApp.
+
+---
+
+## Despliegue en Coolify
+
+### Opción A (recomendada): base de datos administrada por Coolify + app con Dockerfile
+
+1. **Suba este proyecto a un repositorio Git** (GitHub, GitLab o Gitea).
+2. En Coolify: **+ New → Database → PostgreSQL**, elija la versión **16**. Cuando arranque, copie la *Postgres URL (internal)*.
+3. **+ New → Application →** su repositorio. *Build Pack*: **Dockerfile**. *Port*: **3000**.
+4. En **Environment Variables** agregue:
+
+   | Variable | Valor |
+   |---|---|
+   | `DATABASE_URL` | la URL interna de PostgreSQL del paso 2 |
+   | `JWT_SECRET` | una cadena aleatoria larga (p. ej. `openssl rand -hex 32`) |
+   | `ADMIN_USER` | `ADMIN` *(opcional, es el valor por defecto)* |
+   | `ADMIN_PASSWORD` | `adminredpostal2025*` *(opcional, es el valor por defecto)* |
+
+5. Asigne su dominio (Coolify emite el certificado HTTPS) y pulse **Deploy**.
+6. Entre a `https://su-dominio/` con **ADMIN / adminredpostal2025\*** y cree los mensajeros en la pestaña **Mensajeros**.
+
+Las tablas se crean solas al arrancar. El admin inicial solo se crea si no existe ningún administrador, así que cambiar `ADMIN_PASSWORD` después no modifica una cuenta ya creada: cambie la contraseña en **Ajustes**.
+
+### Opción B: todo en uno con Docker Compose
+
+En Coolify: **+ New → Application →** repositorio → *Build Pack*: **Docker Compose**. Usa `docker-compose.yml` (app + `postgres:16-alpine` con volumen persistente). Defina `POSTGRES_PASSWORD` y `JWT_SECRET` en las variables de entorno y asigne el dominio al servicio `app` (puerto 3000).
+
+### Escalabilidad
+
+- La app no guarda estado: las sesiones son JWT en cookie httpOnly. Puede subir réplicas en Coolify siempre que **todas compartan el mismo `JWT_SECRET`**.
+- Las migraciones usan un *advisory lock* de PostgreSQL, así que varias réplicas pueden arrancar a la vez sin problema.
+- `PG_POOL_MAX` (por defecto 10) es el número de conexiones por réplica: réplicas × `PG_POOL_MAX` debe quedar por debajo de `max_connections` de Postgres (100 por defecto).
+- Hay índices sobre fecha, resultado y estado. Las alertas se calculan al consultarlas (rango máximo de 1 año).
+- Respaldos: active los *Scheduled Backups* de la base de datos en Coolify.
+
+### Desarrollo local
+
+```bash
+cp .env.example .env    # ajuste DATABASE_URL
+npm install
+node --env-file=.env src/server.js
+# http://localhost:3000
+```
+
+## Seguridad
+
+- Contraseñas con bcrypt; bloqueo de 15 minutos tras 8 intentos fallidos.
+- Cookie `httpOnly`, `SameSite=Lax` y `Secure` detrás de HTTPS. Las escrituras exigen JSON (protección CSRF). CSP estricta.
+- Al restablecer la contraseña, desactivar o borrar un mensajero, se cierran sus sesiones abiertas.
+- **Borrar un mensajero** que ya tiene inspecciones conserva su historial (soporte ante auditorías del PESV) y libera el nombre de usuario. Si no tiene inspecciones, se borra por completo.
+- Bitácora de acciones en la tabla `audit_log`.
+
+## Estructura
+
+```
+src/server.js            servidor Express, rutas de páginas, salud (/healthz)
+src/db.js                conexión, migraciones, admin inicial, ajustes
+src/checks.js            ítems del formato y cálculo del resultado
+src/time.js              hora Colombia y festivos
+src/analytics.js         KPIs y alertas
+src/routes-mensajero.js  API del mensajero
+src/routes-admin.js      API del administrador
+src/export.js            exportación a Excel
+public/                  login, formulario móvil (m.*) y panel (admin.*)
+```
