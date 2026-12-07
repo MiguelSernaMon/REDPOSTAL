@@ -1,5 +1,6 @@
 'use strict';
-// KPIs y alertas. Todo se calcula en hora de Colombia.
+// KPIs, alertas y reportes. Todo se calcula en hora de Colombia y filtrado por sede.
+// `sedes` = arreglo de ids de sede permitidos, o null para todas.
 const { q, getSettings } = require('./db');
 const T = require('./time');
 const { CHECKS, DOC_KEYS, labelOf } = require('./checks');
@@ -10,28 +11,40 @@ const DOCS = [
   { field: 'tecno_vence', label: 'Revisión tecnomecánica' },
 ];
 
-async function activeMessengers() {
+/** Agrega "AND col = ANY($n)" si hay filtro de sedes. */
+function sedeSql(col, sedes, params) {
+  if (!sedes) return '';
+  params.push(sedes);
+  return ` AND ${col} = ANY($${params.length}::int[])`;
+}
+
+/** Hora límite efectiva: la de la sede o la general. */
+const limitOf = (u, settings) => u.sede_limite || settings.hora_limite;
+
+async function activeMessengers(sedes, settings) {
+  const params = [];
   const { rows } = await q(`
-    SELECT id, username, full_name, telefono, area, placa, marca, modelo, responsable,
-           licencia_vence, soat_vence, tecno_vence,
-           (created_at AT TIME ZONE 'America/Bogota')::date AS creado,
-           to_char(created_at AT TIME ZONE 'America/Bogota','HH24:MI') AS creado_hhmm
-    FROM users WHERE role='mensajero' AND active AND deleted_at IS NULL
-    ORDER BY full_name`);
+    SELECT u.id, u.username, u.full_name, u.telefono, u.area, u.placa, u.marca, u.modelo, u.responsable,
+           u.licencia_vence, u.soat_vence, u.tecno_vence, u.sede_id, s.nombre AS sede, s.hora_limite AS sede_limite,
+           (u.created_at AT TIME ZONE 'America/Bogota')::date AS creado,
+           to_char(u.created_at AT TIME ZONE 'America/Bogota','HH24:MI') AS creado_hhmm
+    FROM users u LEFT JOIN sedes s ON s.id=u.sede_id
+    WHERE u.role='mensajero' AND u.active AND u.deleted_at IS NULL${sedeSql('u.sede_id', sedes, params)}
+    ORDER BY u.full_name`, params);
+  for (const u of rows) u.hora_limite = limitOf(u, settings);
   return rows;
 }
 
-/** Recorre los días esperados por mensajero. cb(user, fecha, estado) con estado 'esperado' | 'pendiente' (hoy antes de la hora límite) */
+/** Recorre los días esperados por mensajero. cb(user, fecha, estado) con estado 'esperado' | 'pendiente' (hoy antes de su hora límite) */
 function forEachExpected(users, from, to, settings, cb) {
   const now = T.bogota();
   const end = to < now.date ? to : now.date;
-  const pastDeadline = now.hhmm > settings.hora_limite;
   for (const d of T.eachDay(from, end)) {
     if (!T.isWorkday(d, settings)) continue;
     for (const u of users) {
       if (d < u.creado) continue;
-      if (d === u.creado && u.creado_hhmm > settings.hora_limite) continue; // creado después de la hora límite
-      cb(u, d, d === now.date && !pastDeadline ? 'pendiente' : 'esperado');
+      if (d === u.creado && u.creado_hhmm > u.hora_limite) continue; // creado después de la hora límite
+      cb(u, d, d === now.date && now.hhmm <= u.hora_limite ? 'pendiente' : 'esperado');
     }
   }
 }
@@ -58,27 +71,35 @@ function clampRange(from, to) {
   return { from, to };
 }
 
-async function dashboard(fromIn, toIn) {
+const pct = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : null);
+
+async function dashboard(fromIn, toIn, sedes) {
   const settings = await getSettings();
   const { from, to } = clampRange(fromIn, toIn);
   const now = T.bogota();
-  const users = await activeMessengers();
+  const users = await activeMessengers(sedes, settings);
   const userIds = new Set(users.map(u => u.id));
 
+  const p1 = [from, to];
   const { rows: insp } = await q(`
-    SELECT i.id, i.user_id, i.fecha, i.hora_local, i.tarde, i.resultado, i.fallas, i.full_name, i.placa
-    FROM inspections i WHERE i.fecha BETWEEN $1 AND $2`, [from, to]);
+    SELECT i.id, i.user_id, i.fecha, i.hora_local, i.tarde, i.resultado, i.fallas, i.full_name, i.placa, i.sede_id
+    FROM inspections i WHERE i.fecha BETWEEN $1 AND $2${sedeSql('i.sede_id', sedes, p1)}`, p1);
   const byKey = new Map(insp.map(i => [`${i.user_id}|${i.fecha}`, i]));
 
   // --- Hoy ---
-  const todayInsp = (await q(`SELECT user_id, hora_local, tarde, resultado, placa, full_name FROM inspections WHERE fecha=$1`, [now.date])).rows;
+  const p2 = [now.date];
+  const todayInsp = (await q(`SELECT user_id, hora_local, tarde, resultado, placa, full_name FROM inspections i WHERE fecha=$1${sedeSql('i.sede_id', sedes, p2)}`, p2)).rows;
   const todayMap = new Map(todayInsp.map(i => [i.user_id, i]));
   const workToday = T.isWorkday(now.date, settings);
+  const pendientes = workToday
+    ? users.filter(u => !todayMap.has(u.id) && u.creado <= now.date)
+        .map(u => ({ id: u.id, nombre: u.full_name, placa: u.placa, telefono: u.telefono, sede: u.sede, hora_limite: u.hora_limite, vencido: now.hhmm > u.hora_limite }))
+    : [];
   const hoy = {
     fecha: now.date,
     hora: now.hhmm,
     hora_limite: settings.hora_limite,
-    paso_limite: now.hhmm > settings.hora_limite,
+    limites: [...new Set(users.map(u => u.hora_limite))].sort(),
     dia_laboral: workToday,
     festivo: T.holidayName(now.date),
     activos: users.length,
@@ -86,25 +107,29 @@ async function dashboard(fromIn, toIn) {
     tardios: todayInsp.filter(i => i.tarde).length,
     no_aptos: todayInsp.filter(i => i.resultado === 'No Apto').map(i => ({ nombre: i.full_name, placa: i.placa, hora: i.hora_local })),
     con_observaciones: todayInsp.filter(i => i.resultado === 'Apto con Observaciones').length,
-    pendientes: workToday
-      ? users.filter(u => !todayMap.has(u.id) && u.creado <= now.date)
-          .map(u => ({ id: u.id, nombre: u.full_name, placa: u.placa, telefono: u.telefono }))
-      : [],
+    pendientes,
+    vencidos: pendientes.filter(p => p.vencido).length,
   };
 
   // --- Periodo ---
   const daily = new Map();
-  const rank = new Map(users.map(u => [u.id, { id: u.id, nombre: u.full_name, placa: u.placa, esperados: 0, hechos: 0, faltantes: 0, tardios: 0, no_aptos: 0, observaciones: 0 }]));
+  const rank = new Map(users.map(u => [u.id, { id: u.id, nombre: u.full_name, placa: u.placa, sede: u.sede, esperados: 0, hechos: 0, faltantes: 0, tardios: 0, no_aptos: 0, observaciones: 0 }]));
+  const bySede = new Map();
+  const sedeRow = u => {
+    if (!bySede.has(u.sede_id)) bySede.set(u.sede_id, { id: u.sede_id, nombre: u.sede || 'Sin sede', mensajeros: 0, esperados: 0, hechos: 0, tardios: 0, no_aptos: 0 });
+    return bySede.get(u.sede_id);
+  };
+  for (const u of users) sedeRow(u).mensajeros++;
   let esperados = 0, hechos = 0, aTiempo = 0;
   forEachExpected(users, from, to, settings, (u, d, estado) => {
     if (estado === 'pendiente' && !byKey.has(`${u.id}|${d}`)) return; // aún tiene tiempo
     const day = daily.get(d) || { fecha: d, esperados: 0, hechos: 0, tardios: 0 };
-    const r = rank.get(u.id);
-    day.esperados++; esperados++; r.esperados++;
+    const r = rank.get(u.id), sr = sedeRow(u);
+    day.esperados++; esperados++; r.esperados++; sr.esperados++;
     const i = byKey.get(`${u.id}|${d}`);
     if (i) {
-      day.hechos++; hechos++; r.hechos++;
-      if (i.tarde) { day.tardios++; r.tardios++; } else aTiempo++;
+      day.hechos++; hechos++; r.hechos++; sr.hechos++;
+      if (i.tarde) { day.tardios++; r.tardios++; sr.tardios++; } else aTiempo++;
     } else r.faltantes++;
     daily.set(d, day);
   });
@@ -114,9 +139,11 @@ async function dashboard(fromIn, toIn) {
     resultados[i.resultado] = (resultados[i.resultado] || 0) + 1;
     const r = rank.get(i.user_id);
     if (r) { if (i.resultado === 'No Apto') r.no_aptos++; if (i.resultado === 'Apto con Observaciones') r.observaciones++; }
+    if (i.resultado === 'No Apto' && bySede.has(i.sede_id)) bySede.get(i.sede_id).no_aptos++;
     for (const f of i.fallas) fallas.set(f, (fallas.get(f) || 0) + 1);
   }
 
+  const p3 = [now.date, from, to];
   const { rows: [h] } = await q(`
     SELECT count(*) FILTER (WHERE estado='Abierto') AS abiertos,
            count(*) FILTER (WHERE estado='En proceso') AS en_proceso,
@@ -124,13 +151,12 @@ async function dashboard(fromIn, toIn) {
            count(*) FILTER (WHERE estado<>'Cerrado' AND fecha_compromiso < $1) AS vencidos,
            count(*) FILTER (WHERE estado<>'Cerrado' AND tipo='Crítico') AS criticos_abiertos,
            round(avg(EXTRACT(EPOCH FROM (cerrado_at - created_at))/86400) FILTER (WHERE estado='Cerrado' AND fecha BETWEEN $2 AND $3)::numeric, 1) AS dias_cierre
-    FROM hallazgos`, [now.date, from, to]);
+    FROM hallazgos h WHERE true${sedeSql('h.sede_id', sedes, p3)}`, p3);
 
   const docs = { vencidos: 0, por_vencer: 0, sin_fecha: 0 };
   const DOC_KEY = { vencido: 'vencidos', por_vencer: 'por_vencer', sin_fecha: 'sin_fecha' };
   for (const u of users) for (const d of docStatus(u, settings, now.date)) if (DOC_KEY[d.estado]) docs[DOC_KEY[d.estado]]++;
 
-  const pct = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : null);
   return {
     rango: { from, to },
     hoy,
@@ -153,62 +179,69 @@ async function dashboard(fromIn, toIn) {
     ranking: [...rank.values()]
       .map(r => ({ ...r, cumplimiento: pct(r.hechos, r.esperados) }))
       .sort((a, b) => b.faltantes - a.faltantes || b.tardios - a.tardios || b.no_aptos - a.no_aptos || a.nombre.localeCompare(b.nombre)),
+    sedes: [...bySede.values()].map(s => ({ ...s, cumplimiento: pct(s.hechos, s.esperados), a_tiempo: pct(s.hechos - s.tardios, s.hechos) }))
+      .sort((a, b) => (a.cumplimiento ?? 101) - (b.cumplimiento ?? 101) || a.nombre.localeCompare(b.nombre)),
   };
 }
 
 const SEV = { alta: 0, media: 1, baja: 2 };
 
-async function alerts(fromIn, toIn) {
+async function alerts(fromIn, toIn, sedes) {
   const settings = await getSettings();
   const { from, to } = clampRange(fromIn, toIn);
   const now = T.bogota();
-  const users = await activeMessengers();
+  const users = await activeMessengers(sedes, settings);
   const out = [];
   const push = a => out.push(a);
 
+  const p1 = [from, to, settings.hora_limite];
   const { rows: insp } = await q(`
-    SELECT id, user_id, fecha, hora_local, tarde, resultado, checks, criticas, fallas, full_name, placa
-    FROM inspections WHERE fecha BETWEEN $1 AND $2`, [from, to]);
+    SELECT i.id, i.user_id, i.fecha, i.hora_local, i.tarde, i.resultado, i.checks, i.criticas, i.fallas, i.full_name, i.placa, s.nombre AS sede,
+           COALESCE(s.hora_limite, $3) AS limite
+    FROM inspections i LEFT JOIN sedes s ON s.id=i.sede_id WHERE i.fecha BETWEEN $1 AND $2${sedeSql('i.sede_id', sedes, p1)}`, p1);
   const done = new Set(insp.map(i => `${i.user_id}|${i.fecha}`));
 
   // 1. Sin diligenciar
   forEachExpected(users, from, to, settings, (u, d, estado) => {
     if (estado !== 'esperado' || done.has(`${u.id}|${d}`)) return;
-    push({ tipo: 'sin_diligenciar', severidad: 'media', fecha: d, user_id: u.id, nombre: u.full_name, placa: u.placa,
-      titulo: 'No diligenció la inspección', detalle: `Sin inspección preoperacional el ${d} (límite ${settings.hora_limite}).` });
+    push({ tipo: 'sin_diligenciar', severidad: 'media', fecha: d, user_id: u.id, nombre: u.full_name, placa: u.placa, sede: u.sede,
+      titulo: 'No diligenció la inspección', detalle: `Sin inspección preoperacional el ${d} (límite ${u.hora_limite}).` });
   });
 
   // 2. Por inspección
   for (const i of insp) {
-    if (i.tarde) push({ tipo: 'tardio', severidad: 'baja', fecha: i.fecha, user_id: i.user_id, nombre: i.full_name, placa: i.placa, inspection_id: i.id,
-      titulo: 'Diligenciamiento tardío', detalle: `Enviada a las ${i.hora_local}; límite ${settings.hora_limite}.` });
-    if (i.resultado === 'No Apto') push({ tipo: 'no_apto', severidad: 'alta', fecha: i.fecha, user_id: i.user_id, nombre: i.full_name, placa: i.placa, inspection_id: i.id,
+    const base = { fecha: i.fecha, user_id: i.user_id, nombre: i.full_name, placa: i.placa, sede: i.sede, inspection_id: i.id };
+    if (i.tarde) push({ ...base, tipo: 'tardio', severidad: 'baja',
+      titulo: 'Diligenciamiento tardío', detalle: `Enviada a las ${i.hora_local}; límite ${i.limite}.` });
+    if (i.resultado === 'No Apto') push({ ...base, tipo: 'no_apto', severidad: 'alta',
       titulo: 'Motocicleta NO APTA', detalle: i.criticas.length ? `Fallas críticas: ${i.criticas.map(labelOf).join(', ')}.` : 'Hallazgo clasificado como crítico.' });
     const docFails = DOC_KEYS.filter(k => i.checks[k] === 'No Cumple');
-    if (docFails.length) push({ tipo: 'documento_reportado', severidad: 'alta', fecha: i.fecha, user_id: i.user_id, nombre: i.full_name, placa: i.placa, inspection_id: i.id,
+    if (docFails.length) push({ ...base, tipo: 'documento_reportado', severidad: 'alta',
       titulo: 'Documentación reportada como no vigente', detalle: `${docFails.map(labelOf).join(', ')} marcado "No Cumple".` });
   }
 
   // 3. Documentos legales (perfil del mensajero)
   for (const u of users) {
+    const base = { user_id: u.id, nombre: u.full_name, placa: u.placa, sede: u.sede };
     for (const d of docStatus(u, settings, now.date)) {
-      if (d.estado === 'vencido') push({ tipo: 'documento_vencido', severidad: 'alta', fecha: d.vence, user_id: u.id, nombre: u.full_name, placa: u.placa,
+      if (d.estado === 'vencido') push({ ...base, tipo: 'documento_vencido', severidad: 'alta', fecha: d.vence,
         titulo: `${d.label} vencido(a)`, detalle: `Venció el ${d.vence}. No debe operar hasta renovarlo.` });
-      else if (d.estado === 'por_vencer') push({ tipo: 'documento_por_vencer', severidad: 'media', fecha: d.vence, user_id: u.id, nombre: u.full_name, placa: u.placa,
+      else if (d.estado === 'por_vencer') push({ ...base, tipo: 'documento_por_vencer', severidad: 'media', fecha: d.vence,
         titulo: `${d.label} por vencer`, detalle: `Vence el ${d.vence}.` });
-      else if (d.estado === 'sin_fecha') push({ tipo: 'documento_sin_fecha', severidad: 'baja', fecha: null, user_id: u.id, nombre: u.full_name, placa: u.placa,
+      else if (d.estado === 'sin_fecha') push({ ...base, tipo: 'documento_sin_fecha', severidad: 'baja', fecha: null,
         titulo: `${d.label}: sin fecha de vencimiento`, detalle: 'Registre la fecha en el perfil del mensajero para poder alertar.' });
     }
-    if (!u.placa) push({ tipo: 'perfil_incompleto', severidad: 'baja', fecha: null, user_id: u.id, nombre: u.full_name, placa: null,
+    if (!u.placa) push({ ...base, tipo: 'perfil_incompleto', severidad: 'baja', fecha: null, placa: null,
       titulo: 'Perfil sin placa', detalle: 'Asigne la motocicleta al mensajero.' });
   }
 
   // 4. Hallazgos con compromiso vencido
+  const p2 = [now.date];
   const { rows: hv } = await q(`
-    SELECT h.id, h.user_id, h.fecha_compromiso, h.descripcion, h.tipo, h.placa, u.full_name
-    FROM hallazgos h JOIN users u ON u.id=h.user_id
-    WHERE h.estado<>'Cerrado' AND h.fecha_compromiso < $1`, [now.date]);
-  for (const h of hv) push({ tipo: 'hallazgo_vencido', severidad: h.tipo === 'Crítico' ? 'alta' : 'media', fecha: h.fecha_compromiso, user_id: h.user_id, nombre: h.full_name, placa: h.placa, hallazgo_id: h.id,
+    SELECT h.id, h.user_id, h.fecha_compromiso, h.descripcion, h.tipo, h.placa, u.full_name, s.nombre AS sede
+    FROM hallazgos h JOIN users u ON u.id=h.user_id LEFT JOIN sedes s ON s.id=h.sede_id
+    WHERE h.estado<>'Cerrado' AND h.fecha_compromiso < $1${sedeSql('h.sede_id', sedes, p2)}`, p2);
+  for (const h of hv) push({ tipo: 'hallazgo_vencido', severidad: h.tipo === 'Crítico' ? 'alta' : 'media', fecha: h.fecha_compromiso, user_id: h.user_id, nombre: h.full_name, placa: h.placa, sede: h.sede, hallazgo_id: h.id,
     titulo: `Hallazgo ${h.tipo.toLowerCase()} sin cerrar`, detalle: `Compromiso: ${h.fecha_compromiso}. ${h.descripcion}` });
 
   // 5. Reincidencia: 3+ días sin diligenciar en el rango
@@ -216,7 +249,7 @@ async function alerts(fromIn, toIn) {
   for (const a of out) if (a.tipo === 'sin_diligenciar') faltas.set(a.user_id, (faltas.get(a.user_id) || 0) + 1);
   for (const [uid, n] of faltas) if (n >= 3) {
     const u = users.find(x => x.id === uid);
-    push({ tipo: 'reincidencia', severidad: 'alta', fecha: to, user_id: uid, nombre: u.full_name, placa: u.placa,
+    push({ tipo: 'reincidencia', severidad: 'alta', fecha: to, user_id: uid, nombre: u.full_name, placa: u.placa, sede: u.sede,
       titulo: 'Incumplimiento reiterado', detalle: `${n} días sin diligenciar entre ${from} y ${to}.` });
   }
 
@@ -226,19 +259,22 @@ async function alerts(fromIn, toIn) {
   return { rango: { from, to }, total: out.length, resumen, alertas: out };
 }
 
-
 /** Perfil de un mensajero: calendario, indicadores, documentos, inspecciones y hallazgos. */
-async function messengerProfile(uid, fromIn, toIn) {
+async function messengerProfile(uid, fromIn, toIn, sedes) {
   const settings = await getSettings();
   const { from, to } = clampRange(fromIn, toIn);
   const now = T.bogota();
+  const p0 = [uid];
   const { rows: [u] } = await q(`
-    SELECT id, username, full_name, documento, telefono, area, placa, marca, modelo, responsable,
-           licencia_vence, soat_vence, tecno_vence, active, last_login_at, created_at,
-           (created_at AT TIME ZONE 'America/Bogota')::date AS creado,
-           to_char(created_at AT TIME ZONE 'America/Bogota','HH24:MI') AS creado_hhmm
-    FROM users WHERE id=$1 AND role='mensajero' AND deleted_at IS NULL`, [uid]);
+    SELECT u.id, u.username, u.full_name, u.documento, u.telefono, u.area, u.placa, u.marca, u.modelo, u.responsable,
+           u.licencia_vence, u.soat_vence, u.tecno_vence, u.active, u.last_login_at, u.created_at,
+           u.sede_id, s.nombre AS sede, s.hora_limite AS sede_limite, s.ciudad AS sede_ciudad,
+           (u.created_at AT TIME ZONE 'America/Bogota')::date AS creado,
+           to_char(u.created_at AT TIME ZONE 'America/Bogota','HH24:MI') AS creado_hhmm
+    FROM users u LEFT JOIN sedes s ON s.id=u.sede_id
+    WHERE u.id=$1 AND u.role='mensajero' AND u.deleted_at IS NULL${sedeSql('u.sede_id', sedes, p0)}`, p0);
   if (!u) return null;
+  const limite = limitOf(u, settings);
   const { rows: insp } = await q(`
     SELECT id, fecha, hora_local, tarde, resultado, tipo_hallazgo, fallas, hallazgo, placa, observaciones
     FROM inspections WHERE user_id=$1 AND fecha BETWEEN $2 AND $3 ORDER BY fecha DESC`, [uid, from, to]);
@@ -247,8 +283,8 @@ async function messengerProfile(uid, fromIn, toIn) {
   const st = { esperados: 0, hechos: 0, a_tiempo: 0, tardios: 0, faltantes: 0, no_aptos: 0, observaciones: 0, aptos: 0 };
   for (const d of T.eachDay(from, to)) {
     const i = byDate.get(d);
-    const expected = d <= now.date && d >= u.creado && !(d === u.creado && u.creado_hhmm > settings.hora_limite) && T.isWorkday(d, settings);
-    const pend = d === now.date && now.hhmm <= settings.hora_limite;
+    const expected = d <= now.date && d >= u.creado && !(d === u.creado && u.creado_hhmm > limite) && T.isWorkday(d, settings);
+    const pend = d === now.date && now.hhmm <= limite;
     let estado;
     if (d > now.date) estado = 'futuro';
     else if (i) estado = i.tarde ? 'tarde' : 'ok';
@@ -266,7 +302,6 @@ async function messengerProfile(uid, fromIn, toIn) {
     if (i.resultado === 'No Apto') st.no_aptos++; else if (i.resultado === 'Apto') st.aptos++; else st.observaciones++;
     for (const f of i.fallas) fallas.set(f, (fallas.get(f) || 0) + 1);
   }
-  const pct = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : null);
   const { rows: hallazgos } = await q(`
     SELECT id, fecha, placa, descripcion, tipo, accion_requerida, responsable, fecha_compromiso, estado
     FROM hallazgos WHERE user_id=$1 AND (estado<>'Cerrado' OR fecha BETWEEN $2 AND $3)
@@ -274,7 +309,7 @@ async function messengerProfile(uid, fromIn, toIn) {
   const { rows: [ult] } = await q(`SELECT max(fecha) AS f FROM inspections WHERE user_id=$1`, [uid]);
   delete u.creado_hhmm;
   return {
-    rango: { from, to }, hoy: now, settings: { hora_limite: settings.hora_limite, empresa: settings.empresa },
+    rango: { from, to }, hoy: now, settings: { hora_limite: limite, empresa: settings.empresa },
     usuario: u, ultima_inspeccion: ult.f,
     documentos: docStatus(u, settings, now.date),
     stats: { ...st, cumplimiento: pct(st.hechos, st.esperados), puntualidad: pct(st.a_tiempo, st.hechos) },
@@ -284,35 +319,39 @@ async function messengerProfile(uid, fromIn, toIn) {
 }
 
 /** Reporte general de un día. */
-async function dailyReport(fechaIn) {
+async function dailyReport(fechaIn, sedes) {
   const settings = await getSettings();
   const now = T.bogota();
   const fecha = T.isDate(fechaIn) && fechaIn <= now.date ? fechaIn : now.date;
   const workday = T.isWorkday(fecha, settings);
-  const pend = fecha === now.date && now.hhmm <= settings.hora_limite;
-  const users = (await activeMessengers()).filter(u => u.creado <= fecha);
+  const users = (await activeMessengers(sedes, settings)).filter(u => u.creado <= fecha);
+  const p1 = [fecha];
   const { rows: insp } = await q(`
-    SELECT i.id, i.user_id, i.hora_local, i.tarde, i.resultado, i.tipo_hallazgo, i.fallas, i.criticas, i.hallazgo, i.placa, i.full_name, i.observaciones
-    FROM inspections i WHERE i.fecha=$1 ORDER BY i.hora_local`, [fecha]);
+    SELECT i.id, i.user_id, i.hora_local, i.tarde, i.resultado, i.tipo_hallazgo, i.fallas, i.criticas, i.hallazgo, i.placa, i.full_name, i.observaciones, s.nombre AS sede
+    FROM inspections i LEFT JOIN sedes s ON s.id=i.sede_id WHERE i.fecha=$1${sedeSql('i.sede_id', sedes, p1)} ORDER BY i.hora_local`, p1);
   const byUser = new Map(insp.map(i => [i.user_id, i]));
   const filas = users.map(u => {
     const i = byUser.get(u.id);
     byUser.delete(u.id);
+    const pend = fecha === now.date && now.hhmm <= u.hora_limite;
     const estado = i ? (i.tarde ? 'Tarde' : 'A tiempo') : !workday ? 'No laboral' : pend ? 'Pendiente' : 'No diligenció';
-    return { user_id: u.id, nombre: u.full_name, area: u.area, placa: i ? i.placa : u.placa, telefono: u.telefono, estado, inspeccion: i || null };
+    return { user_id: u.id, nombre: u.full_name, area: u.area, sede: u.sede, placa: i ? i.placa : u.placa, telefono: u.telefono, estado, inspeccion: i || null };
   });
-  for (const i of byUser.values()) filas.push({ user_id: i.user_id, nombre: i.full_name, placa: i.placa, estado: i.tarde ? 'Tarde' : 'A tiempo', inspeccion: i, inactivo: true });
-  filas.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+  for (const i of byUser.values()) filas.push({ user_id: i.user_id, nombre: i.full_name, sede: i.sede, placa: i.placa, estado: i.tarde ? 'Tarde' : 'A tiempo', inspeccion: i, inactivo: true });
+  filas.sort((a, b) => String(a.sede || '').localeCompare(String(b.sede || ''), 'es') || a.nombre.localeCompare(b.nombre, 'es'));
+  const p2 = [fecha];
   const { rows: hallazgos } = await q(`
     SELECT h.id, h.placa, h.descripcion, h.tipo, h.accion_requerida, h.responsable, h.fecha_compromiso, h.estado, u.full_name
-    FROM hallazgos h JOIN users u ON u.id=h.user_id WHERE h.fecha=$1 ORDER BY h.tipo DESC, u.full_name`, [fecha]);
+    FROM hallazgos h JOIN users u ON u.id=h.user_id WHERE h.fecha=$1${sedeSql('h.sede_id', sedes, p2)} ORDER BY h.tipo DESC, u.full_name`, p2);
   const documentos = [];
   for (const u of users) for (const d of docStatus(u, settings, fecha))
     if (d.estado === 'vencido' || d.estado === 'por_vencer') documentos.push({ nombre: u.full_name, placa: u.placa, ...d });
   documentos.sort((a, b) => a.dias - b.dias);
   const count = e => filas.filter(f => f.estado === e).length;
+  const limites = [...new Set(users.map(u => u.hora_limite))].sort();
   return {
-    fecha, hoy: now, dia_laboral: workday, festivo: T.holidayName(fecha), settings: { hora_limite: settings.hora_limite, empresa: settings.empresa },
+    fecha, hoy: now, dia_laboral: workday, festivo: T.holidayName(fecha),
+    settings: { hora_limite: limites.length === 1 ? limites[0] : settings.hora_limite, limites, empresa: settings.empresa },
     resumen: {
       activos: users.length, diligenciados: insp.length, a_tiempo: count('A tiempo'), tardios: count('Tarde'),
       no_diligenciaron: count('No diligenció'), pendientes: count('Pendiente'),
@@ -320,8 +359,9 @@ async function dailyReport(fechaIn) {
       observaciones: insp.filter(i => i.resultado === 'Apto con Observaciones').length,
       no_aptos: insp.filter(i => i.resultado === 'No Apto').length,
     },
+    multisede: new Set(filas.map(f => f.sede)).size > 1,
     filas, hallazgos, documentos,
   };
 }
 
-module.exports = { dashboard, alerts, docStatus, clampRange, messengerProfile, dailyReport, DOCS };
+module.exports = { dashboard, alerts, docStatus, clampRange, messengerProfile, dailyReport, sedeSql, limitOf, DOCS };

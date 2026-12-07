@@ -5,6 +5,15 @@ App web para que los mensajeros diligencien a diario el **ANEXO 1 – Formato de
 - **Mensajeros** (`/m`): formulario de una sola página, botones grandes Cumple / No cumple / N/A, botón "Todo cumple" por sección, el resultado (Apto / Apto con observaciones / No apto) se calcula en vivo, se guarda un borrador en el teléfono si se cae la señal. Sin frameworks: unos 10 KB de JS+CSS comprimidos.
 - **Administrador** (`/admin`): resumen con KPIs, alertas, inspecciones (con filtros y exportación a Excel en el mismo formato del anexo), hallazgos (acción requerida, responsable, fecha de compromiso, estado), CRUD de mensajeros y ajustes.
 
+## Sedes y administradores
+
+- Cada **mensajero pertenece a una sede**, y cada inspección y hallazgo queda registrado en la sede donde se hizo. Si un mensajero cambia de sede, su historial sigue contando en la sede anterior.
+- Cada sede tiene su información: nombre, código, ciudad, dirección, teléfono, correo y responsable. También puede tener una **hora límite propia**; si no se define, usa la general.
+- **Administrador general** (el `ADMIN` inicial): ve todas las sedes, crea sedes y administradores y cambia las reglas generales.
+- **Administrador de sede**: ve y gestiona solo las sedes que tenga asignadas (una o varias), con sus mensajeros, alertas, hallazgos, reportes y exportaciones. También puede editar la información de esas sedes.
+- En la barra superior hay un **selector de sede**: "Todas las sedes" muestra el consolidado con el comparativo entre sedes, y al elegir una sede se filtran el resumen, las alertas, las listas, las impresiones y la exportación a Excel.
+- Al actualizar desde la versión anterior, la migración crea la sede **"Sede principal"** y asigna ahí todos los mensajeros e inspecciones existentes.
+
 ## Reglas de negocio (tomadas del formato)
 
 | Resultado | Cuándo |
@@ -14,7 +23,7 @@ App web para que los mensajeros diligencien a diario el **ANEXO 1 – Formato de
 | **Apto** | Todo cumple |
 
 - Una inspección por mensajero por día. La fecha y la hora las pone el **servidor** en hora Colombia (el mensajero no puede alterarlas).
-- **Tardía**: enviada después de la hora límite (por defecto 08:00, configurable).
+- **Tardía**: enviada después de la hora límite de su sede (por defecto 08:00, configurable).
 - Días esperados: los configurados (por defecto lunes a sábado), excluyendo **festivos de Colombia** (se calculan solos con la Ley Emiliani) y las fechas extra que defina el admin.
 - Toda inspección que no sea "Apto" crea automáticamente un **hallazgo** (Resumen de hallazgos). Compromiso: el mismo día si es crítico, +3 días si es menor (configurable).
 

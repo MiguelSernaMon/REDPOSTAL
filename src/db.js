@@ -118,6 +118,40 @@ const MIGRATIONS = [
      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
    );
    CREATE INDEX audit_log_created_idx ON audit_log (created_at);`,
+
+  // 2. Sedes: cada mensajero pertenece a una sede; los admins pueden tener una o varias.
+  `CREATE TABLE sedes (
+     id          SERIAL PRIMARY KEY,
+     nombre      TEXT NOT NULL,
+     codigo      TEXT,
+     ciudad      TEXT,
+     direccion   TEXT,
+     telefono    TEXT,
+     email       TEXT,
+     responsable TEXT,
+     hora_limite TEXT,
+     active      BOOLEAN NOT NULL DEFAULT TRUE,
+     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+   );
+   CREATE UNIQUE INDEX sedes_nombre_uq ON sedes (lower(nombre));
+   CREATE TABLE admin_sedes (
+     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+     sede_id INTEGER NOT NULL REFERENCES sedes(id) ON DELETE CASCADE,
+     PRIMARY KEY (user_id, sede_id)
+   );
+   ALTER TABLE users ADD COLUMN sede_id INTEGER REFERENCES sedes(id);
+   ALTER TABLE users ADD COLUMN super_admin BOOLEAN NOT NULL DEFAULT FALSE;
+   ALTER TABLE inspections ADD COLUMN sede_id INTEGER REFERENCES sedes(id);
+   ALTER TABLE hallazgos ADD COLUMN sede_id INTEGER REFERENCES sedes(id);
+   INSERT INTO sedes (nombre) VALUES ('Sede principal');
+   UPDATE users SET sede_id = (SELECT min(id) FROM sedes) WHERE role = 'mensajero';
+   UPDATE users SET super_admin = TRUE WHERE role = 'admin';
+   UPDATE inspections SET sede_id = (SELECT min(id) FROM sedes);
+   UPDATE hallazgos SET sede_id = (SELECT min(id) FROM sedes);
+   CREATE INDEX users_sede_idx ON users (sede_id);
+   CREATE INDEX inspections_sede_fecha_idx ON inspections (sede_id, fecha);
+   CREATE INDEX hallazgos_sede_idx ON hallazgos (sede_id);`,
 ];
 
 async function migrate() {
@@ -145,11 +179,13 @@ async function migrate() {
     );
     // Administrador inicial (solo si no existe ningún admin)
     const admins = await client.query(`SELECT 1 FROM users WHERE role='admin' AND deleted_at IS NULL LIMIT 1`);
+    await client.query(`UPDATE users SET super_admin=TRUE WHERE id=(SELECT min(id) FROM users WHERE role='admin' AND deleted_at IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM users WHERE role='admin' AND super_admin AND active AND deleted_at IS NULL)`);
     if (!admins.rowCount) {
       const user = process.env.ADMIN_USER || 'ADMIN';
       const pass = process.env.ADMIN_PASSWORD || 'adminredpostal2025*';
       await client.query(
-        `INSERT INTO users(username, password_hash, role, full_name) VALUES ($1,$2,'admin','Administrador')`,
+        `INSERT INTO users(username, password_hash, role, full_name, super_admin) VALUES ($1,$2,'admin','Administrador', TRUE)`,
         [user, await bcrypt.hash(pass, 10)]
       );
       console.log(`[db] administrador inicial creado: ${user}`);

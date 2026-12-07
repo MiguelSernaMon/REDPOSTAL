@@ -120,3 +120,23 @@ table.t tr.click:hover td{background:#f7f9fc}
   .pf-act{width:100%;display:grid;grid-template-columns:1fr 1fr}
   .pf-act .btn{white-space:nowrap}
 }
+
+/* ---------- Sedes ---------- */
+.p-info{background:#e8f0fa;color:var(--pri)}
+.sedesel{background:rgba(255,255,255,.14);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:8px;padding:8px 10px;width:auto;max-width:280px;min-height:0;font-weight:600}
+.sedesel option{color:#14213d}
+.sedes{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
+.sede{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:10px}
+.sede.off{opacity:.6}
+.sede-h{display:flex;gap:10px;align-items:flex-start}
+.sede-h h3{margin:0;font-size:1.05rem}
+.sede-ic{width:42px;height:42px;border-radius:12px;background:#e8f0fa;display:flex;align-items:center;justify-content:center;font-size:1.3rem;flex:none}
+.sede-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.sede-stats div{background:#f6f8fb;border-radius:10px;padding:8px;text-align:center}
+.sede-stats b{display:block;font-size:1.1rem}
+.sede-stats span{font-size:.72rem;color:var(--muted)}
+.sede-info{display:flex;flex-wrap:wrap;gap:4px 14px;color:var(--muted)}
+.sede .actions{margin-top:auto}
+.role-opt{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:8px 0;cursor:pointer}
+.role-opt input{margin-top:4px}
+@media (max-width:600px){.sedesel{max-width:40vw;font-size:.85rem;padding:6px}}

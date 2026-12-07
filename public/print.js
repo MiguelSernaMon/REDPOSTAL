@@ -18,6 +18,7 @@
   const labelOf = k => (META.checks.find(c => c.key === k) || {}).label || k;
 
   async function api(url) {
+    if (P.sede_id && !/\/meta$/.test(url)) url += (url.includes('?') ? '&' : '?') + 'sede_id=' + encodeURIComponent(P.sede_id);
     const r = await fetch(url, { credentials: 'same-origin' });
     if (r.status === 401) { location.replace('/login'); throw new Error('Sesión expirada'); }
     const j = await r.json().catch(() => ({}));
@@ -36,6 +37,7 @@
     const imp = new Intl.DateTimeFormat('es-CO', { timeZone: 'America/Bogota', dateStyle: 'short', timeStyle: 'short' }).format(n);
     return `<div class="foot"><span>${extra}</span><span>Impreso por ${esc(META.usuario.nombre)} · ${esc(imp)} (hora Colombia)</span></div>`;
   }
+  const sedeLabel = () => P.sede_id ? ((META.sedes.find(x => String(x.id) === String(P.sede_id)) || {}).nombre || '') : META.sedes.length > 1 ? (META.usuario.super_admin ? 'Todas las sedes' : 'Todas mis sedes') : (META.sedes[0] || {}).nombre || '';
   const kp = items => `<div class="kp">${items.map(([v, l, t]) => `<div class="${t || ''}"><b>${v}</b><span>${l}</span></div>`).join('')}</div>`;
 
   // ================= INSPECCIÓN =================
@@ -59,7 +61,8 @@
     return `${header('Inspección preoperacional de motocicletas', 'Anexo 1 · Formato de inspección preoperacional', [
       ['N.º', String(i.id).padStart(6, '0')], ['Fecha', fF(i.fecha)], ['Hora', `${h12(i.hora_local)} ${i.tarde ? pl('Tarde') : pl('A tiempo')}`]])}
       <table class="kv"><tr><td class="k">Colaborador</td><td>${esc(i.full_name)}</td><td class="k">Documento</td><td>${esc(i.documento || '—')}</td></tr>
-        <tr><td class="k">Área / Proceso</td><td>${esc(i.area || '—')}</td><td class="k">Teléfono</td><td>${esc(i.telefono || '—')}</td></tr>
+        <tr><td class="k">Sede</td><td>${esc(i.sede || '—')}${i.sede_ciudad ? ' · ' + esc(i.sede_ciudad) : ''}</td><td class="k">Área / Proceso</td><td>${esc(i.area || '—')}</td></tr>
+        <tr><td class="k">Teléfono</td><td>${esc(i.telefono || '—')}</td><td class="k">Usuario</td><td>${esc(i.username || '—')}</td></tr>
         <tr><td class="k">Placa</td><td><span class="plate">${esc(i.placa)}</span></td><td class="k">Marca / Modelo</td><td>${esc(i.marca || '—')} ${i.modelo ? '· ' + esc(i.modelo) : ''}</td></tr></table>
       <div class="res ${resClass(i.resultado)}"><b>${esc(i.resultado.toUpperCase())}</b><span class="al">${esc(i.alerta || '')}${i.criticas.length ? `<br><b style="font-size:9pt">Fallas críticas:</b> ${i.criticas.map(k => esc(labelOf(k))).join(', ')}` : ''}</span></div>
       <h2>Verificación</h2>
@@ -81,15 +84,15 @@
     const r = d.resumen, cumpl = r.activos ? Math.round(r.diligenciados / r.activos * 1000) / 10 : null;
     document.title = `Reporte diario ${d.fecha}`;
     const noAptas = d.filas.filter(f => f.inspeccion && f.inspeccion.resultado === 'No Apto');
-    return `${header('Reporte general de inspecciones del día', esc(fL(d.fecha)[0].toUpperCase() + fL(d.fecha).slice(1)), [
-      ['Fecha', fF(d.fecha)], ['Hora límite', h12(d.settings.hora_limite)], ['Día', d.dia_laboral ? 'Laboral' : (d.festivo ? 'Festivo: ' + esc(d.festivo) : 'No laboral')]])}
+    return `${header('Reporte general de inspecciones del día', `${esc(sedeLabel())} · ${esc(fL(d.fecha)[0].toUpperCase() + fL(d.fecha).slice(1))}`, [
+      ['Fecha', fF(d.fecha)], ['Hora límite', d.settings.limites.length > 1 ? d.settings.limites.map(h12).join(' / ') : h12(d.settings.hora_limite)], ['Día', d.dia_laboral ? 'Laboral' : (d.festivo ? 'Festivo: ' + esc(d.festivo) : 'No laboral')]])}
       ${kp([[r.activos, 'Mensajeros activos'], [`${r.diligenciados}`, `Diligenciaron (${pct(cumpl)})`, tone(cumpl)], [r.a_tiempo, 'A tiempo', 'ok'], [r.tardios, 'Tarde', r.tardios ? 'warn' : ''],
         [r.no_diligenciaron, 'No diligenciaron', r.no_diligenciaron ? 'bad' : 'ok'], [r.aptos, 'Aptas', 'ok'], [r.observaciones, 'Con observaciones', r.observaciones ? 'warn' : ''], [r.no_aptos, 'NO aptas', r.no_aptos ? 'bad' : 'ok']])}
       <h2>Detalle por mensajero</h2>
-      <table class="g"><thead><tr><th style="width:4%">#</th><th>Mensajero</th><th style="width:10%">Placa</th><th style="width:10%">Hora</th><th style="width:12%">Estado</th><th style="width:15%">Resultado</th><th>Ítems que no cumplen</th></tr></thead><tbody>
-      ${d.filas.map((f, n) => { const i = f.inspeccion; return `<tr><td class="n">${n + 1}</td><td>${esc(f.nombre)}${f.inactivo ? ' <span class="muted small">(inactivo)</span>' : ''}${f.area ? `<div class="small muted">${esc(f.area)}</div>` : ''}</td>
+      <table class="g"><thead><tr><th style="width:4%">#</th><th>Mensajero</th>${d.multisede ? '<th style="width:13%">Sede</th>' : ''}<th style="width:10%">Placa</th><th style="width:10%">Hora</th><th style="width:12%">Estado</th><th style="width:15%">Resultado</th><th>Ítems que no cumplen</th></tr></thead><tbody>
+      ${d.filas.map((f, n) => { const i = f.inspeccion; return `<tr><td class="n">${n + 1}</td><td>${esc(f.nombre)}${f.inactivo ? ' <span class="muted small">(inactivo)</span>' : ''}${f.area ? `<div class="small muted">${esc(f.area)}</div>` : ''}</td>${d.multisede ? `<td class="small">${esc(f.sede || '')}</td>` : ''}
         <td>${esc(f.placa || '—')}</td><td>${i ? h12(i.hora_local) : '—'}</td><td>${pl(f.estado)}</td><td>${i ? pl(i.resultado) : '—'}</td>
-        <td class="small">${i && i.fallas.length ? i.fallas.map(k => (i.criticas.includes(k) ? '<b>' : '') + esc(labelOf(k)) + (i.criticas.includes(k) ? '</b>' : '')).join(', ') : '—'}</td></tr>`; }).join('') || '<tr><td colspan="7" class="c muted">No hay mensajeros activos.</td></tr>'}
+        <td class="small">${i && i.fallas.length ? i.fallas.map(k => (i.criticas.includes(k) ? '<b>' : '') + esc(labelOf(k)) + (i.criticas.includes(k) ? '</b>' : '')).join(', ') : '—'}</td></tr>`; }).join('') || `<tr><td colspan="${d.multisede ? 8 : 7}" class="c muted">No hay mensajeros activos.</td></tr>`}
       </tbody></table>
       ${noAptas.length ? `<h2>Motocicletas NO aptas</h2><table class="g"><thead><tr><th>Mensajero</th><th style="width:10%">Placa</th><th>Hallazgo</th><th>Observaciones</th></tr></thead><tbody>
         ${noAptas.map(f => `<tr><td>${esc(f.nombre)}</td><td>${esc(f.placa)}</td><td>${esc(f.inspeccion.hallazgo || '')}</td><td>${esc(f.inspeccion.observaciones || '—')}</td></tr>`).join('')}</tbody></table>` : ''}
@@ -115,7 +118,8 @@
     return `${header('Reporte de inspecciones por mensajero', `${esc(u.full_name)} · del ${fF(p.rango.from)} al ${fF(p.rango.to)}`, [
       ['Desde', fF(p.rango.from)], ['Hasta', fF(p.rango.to)], ['Estado', u.active ? 'Activo' : 'Inactivo']])}
       <table class="kv"><tr><td class="k">Colaborador</td><td>${esc(u.full_name)}</td><td class="k">Documento</td><td>${esc(u.documento || '—')}</td><td class="k">Usuario</td><td>${esc(u.username)}</td></tr>
-        <tr><td class="k">Área / Proceso</td><td>${esc(u.area || '—')}</td><td class="k">Teléfono</td><td>${esc(u.telefono || '—')}</td><td class="k">Responsable</td><td>${esc(u.responsable || '—')}</td></tr>
+        <tr><td class="k">Sede</td><td>${esc(u.sede || '—')}</td><td class="k">Área / Proceso</td><td>${esc(u.area || '—')}</td><td class="k">Hora límite</td><td>${h12(p.settings.hora_limite)}</td></tr>
+        <tr><td class="k">Teléfono</td><td>${esc(u.telefono || '—')}</td><td class="k">Responsable</td><td colspan="3">${esc(u.responsable || '—')}</td></tr>
         <tr><td class="k">Placa</td><td>${u.placa ? `<span class="plate">${esc(u.placa)}</span>` : '—'}</td><td class="k">Marca</td><td>${esc(u.marca || '—')}</td><td class="k">Modelo</td><td>${esc(u.modelo || '—')}</td></tr></table>
       <h2>Documentos legales</h2>
       <table class="g"><thead><tr><th>Documento</th><th style="width:20%">Vencimiento</th><th style="width:30%">Estado</th></tr></thead><tbody>
@@ -147,7 +151,7 @@
     const k = d.kpis, R = d.resultados, tot = k.total_inspecciones || 1;
     document.title = `Reporte ${d.rango.from} a ${d.rango.to}`;
     const mx = Math.max(1, ...d.top_fallas.map(f => f.n));
-    return `${header('Reporte consolidado de inspecciones preoperacionales', `Del ${fL(d.rango.from)} al ${fL(d.rango.to)}`, [
+    return `${header('Reporte consolidado de inspecciones preoperacionales', `${esc(sedeLabel())} · del ${fL(d.rango.from)} al ${fL(d.rango.to)}`, [
       ['Desde', fF(d.rango.from)], ['Hasta', fF(d.rango.to)], ['Mensajeros', String(d.hoy.activos)]])}
       <h2>Indicadores</h2>
       ${kp([[pct(k.cumplimiento), `Cumplimiento (${k.hechos}/${k.esperados})`, tone(k.cumplimiento)], [pct(k.a_tiempo), 'A tiempo', tone(k.a_tiempo)], [k.faltantes, 'Días-mensajero sin inspección', k.faltantes ? 'bad' : 'ok'], [k.tardios, 'Tardías', k.tardios ? 'warn' : '']])}
@@ -157,9 +161,12 @@
           ${['Apto', 'Apto con Observaciones', 'No Apto'].map(x => `<tr><td>${pl(x)}</td><td class="n">${R[x]}</td><td class="n">${Math.round(R[x] / tot * 1000) / 10}%</td></tr>`).join('')}</tbody></table></div>
         <div><h2>Ítems que más fallan</h2>${d.top_fallas.length ? `<table class="g"><tbody>${d.top_fallas.map(f => `<tr><td style="width:48%">${esc(f.label)}${f.critico ? '<span class="crit">CRÍTICO</span>' : ''}</td><td><div class="bar"><i class="${f.critico ? 'bad' : ''}" style="width:${f.n / mx * 100}%"></i></div></td><td class="n" style="width:10%">${f.n}</td></tr>`).join('')}</tbody></table>` : '<div class="box muted">Sin fallas.</div>'}</div>
       </div>
+      ${d.sedes.length > 1 ? `<h2>Comparativo por sede</h2>
+      <table class="g"><thead><tr><th>Sede</th><th class="n">Mensajeros</th><th class="n">Esperadas</th><th class="n">Hechas</th><th class="n">Tardías</th><th class="n">No apto</th><th class="n">Cumplimiento</th></tr></thead><tbody>
+        ${d.sedes.map(x => `<tr><td>${esc(x.nombre)}</td><td class="n">${x.mensajeros}</td><td class="n">${x.esperados}</td><td class="n">${x.hechos}</td><td class="n">${x.tardios}</td><td class="n">${x.no_aptos}</td><td class="n"><b>${pct(x.cumplimiento)}</b></td></tr>`).join('')}</tbody></table>` : ''}
       <h2>Cumplimiento por mensajero</h2>
-      <table class="g"><thead><tr><th>Mensajero</th><th style="width:10%">Placa</th><th class="n">Esperadas</th><th class="n">Hechas</th><th class="n">Faltantes</th><th class="n">Tardías</th><th class="n">No apto</th><th class="n">Cumplimiento</th></tr></thead><tbody>
-        ${d.ranking.map(r => `<tr><td>${esc(r.nombre)}</td><td>${esc(r.placa || '')}</td><td class="n">${r.esperados}</td><td class="n">${r.hechos}</td><td class="n" style="${r.faltantes ? 'color:#b91c1c;font-weight:700' : ''}">${r.faltantes}</td><td class="n">${r.tardios}</td><td class="n">${r.no_aptos}</td><td class="n"><b>${pct(r.cumplimiento)}</b></td></tr>`).join('')}</tbody></table>
+      <table class="g"><thead><tr><th>Mensajero</th>${d.sedes.length > 1 ? '<th style="width:16%">Sede</th>' : ''}<th style="width:10%">Placa</th><th class="n">Esperadas</th><th class="n">Hechas</th><th class="n">Faltantes</th><th class="n">Tardías</th><th class="n">No apto</th><th class="n">Cumplimiento</th></tr></thead><tbody>
+        ${d.ranking.map(r => `<tr><td>${esc(r.nombre)}</td>${d.sedes.length > 1 ? `<td class="small">${esc(r.sede || '')}</td>` : ''}<td>${esc(r.placa || '')}</td><td class="n">${r.esperados}</td><td class="n">${r.hechos}</td><td class="n" style="${r.faltantes ? 'color:#b91c1c;font-weight:700' : ''}">${r.faltantes}</td><td class="n">${r.tardios}</td><td class="n">${r.no_aptos}</td><td class="n"><b>${pct(r.cumplimiento)}</b></td></tr>`).join('')}</tbody></table>
       <h2>Diligenciamiento diario</h2>
       <table class="g"><thead><tr><th>Fecha</th><th class="n">Esperadas</th><th class="n">Hechas</th><th class="n">A tiempo</th><th class="n">Tardías</th><th class="n">Faltantes</th><th class="n">Cumplimiento</th></tr></thead><tbody>
         ${d.serie.map(x => `<tr><td>${fL(x.fecha)}</td><td class="n">${x.esperados}</td><td class="n">${x.hechos}</td><td class="n">${x.hechos - x.tardios}</td><td class="n">${x.tardios}</td><td class="n">${x.esperados - x.hechos}</td><td class="n">${pct(x.esperados ? Math.round(x.hechos / x.esperados * 1000) / 10 : null)}</td></tr>`).join('')}</tbody></table>

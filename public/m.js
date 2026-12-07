@@ -30,7 +30,7 @@
   api('GET', '/api/me').then(function (j) {
     ME = j; CHECKS = j.checks;
     $('hdr').firstChild.nodeValue = j.user.nombre;
-    $('sub').textContent = fmtFecha(j.hoy.fecha) + ' · límite ' + h12(j.hoy.hora_limite);
+    $('sub').textContent = (j.user.sede ? j.user.sede + ' · ' : '') + fmtFecha(j.hoy.fecha) + ' · límite ' + h12(j.hoy.hora_limite);
     DRAFT_KEY = 'insp_' + j.user.id + '_' + j.hoy.fecha;
     if (j.hoy.inspeccion) return showDone(j.hoy.inspeccion, true);
     renderStatus();
@@ -137,8 +137,22 @@
       resultado: tipo === 'Crítico' ? 'No Apto' : tipo === 'Menor' ? 'Apto con Observaciones' : 'Apto' };
   }
 
-  function onChange() {
-    var d = collect(), ev = evaluate(d), f = $('form');
+  // Tipo de hallazgo elegido por el mensajero (solo aplica cuando no hay fallas críticas)
+  var manualTipo = 'Menor';
+
+  function onChange(e) {
+    if (e && e.target && e.target.name === 'tipo' && !e.target.disabled) manualTipo = e.target.value;
+    var d = collect(), tc = $('t_c'), tm = $('t_m');
+    // 1. Severidad automática según los ítems (sin tener en cuenta los radios)
+    d.tipo_hallazgo = 'No Aplica';
+    var auto = evaluate(d).auto;
+    // 2. Sincroniza los radios: crítico forzado, o la elección del mensajero
+    if (auto === 'Crítico') { tc.checked = true; tm.disabled = true; }
+    else if (auto === 'Menor') { tm.disabled = false; (manualTipo === 'Crítico' ? tc : tm).checked = true; }
+    else { tm.disabled = false; tc.checked = false; tm.checked = false; }
+    // 3. Resultado final con los radios ya actualizados
+    d.tipo_hallazgo = auto === 'No Aplica' ? 'No Aplica' : (tc.checked ? 'Crítico' : 'Menor');
+    var ev = evaluate(d);
     $('cnt').textContent = d.answered + '/' + CHECKS.length;
     var done = d.answered === CHECKS.length;
     $('res').className = 'pill ' + (done ? pillFor(ev.resultado) : 'p-na');
@@ -147,13 +161,9 @@
     if (ev.fallas.length) {
       $('fallas').innerHTML = '<b style="color:var(--bad)">No cumple:</b> ' + ev.fallas.map(function (c) { return esc(c.label); }).join(', ');
       $('tipoBox').classList.remove('hidden');
-      var tc = $('t_c'), tm = $('t_m');
-      if (ev.auto === 'Crítico') { tc.checked = true; tm.disabled = true; }
-      else { tm.disabled = false; if (!tc.checked) tm.checked = true; }
     } else {
       $('fallas').textContent = 'Sin hallazgos por ahora.';
       $('tipoBox').classList.add('hidden');
-      $('t_c').checked = false; $('t_m').checked = false;
     }
     saveDraft();
   }
@@ -161,7 +171,7 @@
   // ---------- Borrador local (por si se cae la señal) ----------
   function saveDraft() {
     if (!DRAFT_KEY) return;
-    try { var d = collect(); delete d.answered; localStorage.setItem(DRAFT_KEY, JSON.stringify(d)); } catch (e) { }
+    try { var d = collect(); delete d.answered; d.tipo_manual = manualTipo; localStorage.setItem(DRAFT_KEY, JSON.stringify(d)); } catch (e) { }
   }
   function restoreDraft() {
     var raw; try { raw = localStorage.getItem(DRAFT_KEY); } catch (e) { }
@@ -170,7 +180,7 @@
       var d = JSON.parse(raw), f = $('form');
       ['placa', 'marca', 'modelo', 'hallazgo', 'observaciones', 'responsable'].forEach(function (k) { if (d[k]) f[k].value = d[k]; });
       for (var k in d.checks) { var el = $('c_' + k + '_' + ({ 'Cumple': 'c', 'No Cumple': 'x', 'No Aplica': 'a' })[d.checks[k]]); if (el) el.checked = true; }
-      if (d.tipo_hallazgo === 'Crítico') $('t_c').checked = true; else if (d.tipo_hallazgo === 'Menor') $('t_m').checked = true;
+      if (d.tipo_manual === 'Crítico' || d.tipo_manual === 'Menor') manualTipo = d.tipo_manual;
     } catch (e) { }
   }
   function clearDrafts() {

@@ -20,17 +20,17 @@ function styleHeader(row) {
 }
 
 async function exportXlsx(res, f) {
-  const { rows } = await q(`SELECT i.* FROM inspections i WHERE ${f.where} ORDER BY i.fecha, i.full_name`, f.params);
+  const { rows } = await q(`SELECT i.*, s.nombre AS sede FROM inspections i LEFT JOIN sedes s ON s.id=i.sede_id WHERE ${f.where} ORDER BY i.fecha, s.nombre, i.full_name`, f.params);
   const ids = rows.map(r => r.id);
   const { rows: hall } = ids.length
-    ? await q(`SELECT h.* FROM hallazgos h WHERE h.inspection_id = ANY($1) ORDER BY h.fecha`, [ids])
+    ? await q(`SELECT h.*, s.nombre AS sede FROM hallazgos h LEFT JOIN sedes s ON s.id=h.sede_id WHERE h.inspection_id = ANY($1) ORDER BY h.fecha`, [ids])
     : { rows: [] };
 
   const wb = new ExcelJS.Workbook();
   wb.creator = 'Inspección Preoperacional';
   const ws = wb.addWorksheet('Inpeccion Preoperacional Motos', { views: [{ state: 'frozen', ySplit: 1 }] });
   const cols = [
-    ['Fecha', 12], ['Hora (COL)', 9], ['A tiempo', 9], ['Nombre del Colaborador', 28], ['Área / Proceso', 18], ['Placa', 10], ['Marca', 12], ['Modelo', 10],
+    ['Fecha', 12], ['Hora (COL)', 9], ['A tiempo', 9], ['Sede', 18], ['Nombre del Colaborador', 28], ['Área / Proceso', 18], ['Placa', 10], ['Marca', 12], ['Modelo', 10],
     ...CHECKS.map(c => [c.label, 13]),
     ['Hallazgo Identificado', 36], ['Tipo de Hallazgo', 13], ['Resultado Inspección', 20], ['Alerta', 34], ['Observaciones', 30], ['Responsable de Inspección', 22],
   ];
@@ -38,14 +38,14 @@ async function exportXlsx(res, f) {
   styleHeader(ws.getRow(1));
   for (const r of rows) {
     const row = ws.addRow([
-      asDate(r.fecha), r.hora_local, r.tarde ? 'Tarde' : 'Sí', r.full_name, r.area, r.placa, r.marca, r.modelo,
+      asDate(r.fecha), r.hora_local, r.tarde ? 'Tarde' : 'Sí', r.sede, r.full_name, r.area, r.placa, r.marca, r.modelo,
       ...CHECKS.map(c => r.checks[c.key] || ''),
       r.hallazgo, r.tipo_hallazgo, r.resultado, r.alerta, r.observaciones, r.responsable,
     ]);
-    const resCell = row.getCell(8 + CHECKS.length + 3);
+    const resCell = row.getCell(9 + CHECKS.length + 3);
     if (RES_FILL[r.resultado]) resCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: RES_FILL[r.resultado] } };
     CHECKS.forEach((c, i) => {
-      if (r.checks[c.key] === 'No Cumple') row.getCell(9 + i).font = { color: { argb: 'FFC00000' }, bold: true };
+      if (r.checks[c.key] === 'No Cumple') row.getCell(10 + i).font = { color: { argb: 'FFC00000' }, bold: true };
     });
     if (r.tarde) row.getCell(3).font = { color: { argb: 'FFC00000' } };
   }
@@ -53,13 +53,13 @@ async function exportXlsx(res, f) {
   ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: cols.length } };
 
   const wh = wb.addWorksheet('Resumen de Hallazgo', { views: [{ state: 'frozen', ySplit: 1 }] });
-  wh.columns = [['Fecha', 12], ['Placa', 10], ['Hallazgo Identificado', 44], ['Tipo de Hallazgo', 14], ['Acción Requerida', 36], ['Responsable', 22], ['Fecha Compromiso', 14], ['Estado', 12]]
+  wh.columns = [['Fecha', 12], ['Sede', 18], ['Placa', 10], ['Hallazgo Identificado', 44], ['Tipo de Hallazgo', 14], ['Acción Requerida', 36], ['Responsable', 22], ['Fecha Compromiso', 14], ['Estado', 12]]
     .map(([header, width]) => ({ header, width }));
   styleHeader(wh.getRow(1));
-  for (const h of hall) wh.addRow([asDate(h.fecha), h.placa, h.descripcion, h.tipo, h.accion_requerida, h.responsable, asDate(h.fecha_compromiso), h.estado]);
+  for (const h of hall) wh.addRow([asDate(h.fecha), h.sede, h.placa, h.descripcion, h.tipo, h.accion_requerida, h.responsable, asDate(h.fecha_compromiso), h.estado]);
 
   wh.getColumn(1).numFmt = 'dd/mm/yyyy';
-  wh.getColumn(7).numFmt = 'dd/mm/yyyy';
+  wh.getColumn(8).numFmt = 'dd/mm/yyyy';
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   res.setHeader('Content-Disposition', `attachment; filename="inspecciones_${f.from}_a_${f.to}.xlsx"`);
   await wb.xlsx.write(res);
