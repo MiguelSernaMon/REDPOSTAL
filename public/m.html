@@ -7,7 +7,7 @@
 <title>Inspección diaria</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="manifest" href="/manifest.webmanifest">
-<link rel="stylesheet" href="/app.css?v=7">
+<link rel="stylesheet" href="/app.css?v=8">
 </head>
 <body>
 <header class="top">
@@ -15,6 +15,10 @@
   <button id="menuBtn" type="button" aria-label="Menú">☰</button>
 </header>
 
+<nav id="mtabs" class="mtabs hidden" role="tablist">
+  <button type="button" role="tab" data-tab="insp" class="on" aria-selected="true">🛵 Inspección</button>
+  <button type="button" role="tab" data-tab="liq" aria-selected="false">💰 Liquidación</button>
+</nav>
 <div class="wrap">
   <div id="menu" class="card hidden">
     <ul class="list">
@@ -33,6 +37,7 @@
   <div id="status"></div>
   <form id="form" class="hidden" novalidate></form>
   <div id="done" class="card done hidden"></div>
+  <div id="liq" class="hidden"></div>
 </div>
 
 <div class="foot hidden" id="foot">
@@ -41,7 +46,7 @@
     <button class="btn" id="send" type="button">Enviar</button>
   </div>
 </div>
-<script src="/dialog.js?v=7"></script>
-<script src="/m.js?v=7"></script>
+<script src="/dialog.js?v=8"></script>
+<script src="/m.js?v=8"></script>
 </body>
 </html>

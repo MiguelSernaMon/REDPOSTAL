@@ -11,7 +11,8 @@ const { q, pool, getSettings } = require('./db');
 sharp.cache(false);       // sin caché en memoria: servidores pequeños
 sharp.concurrency(1);     // un hilo de libvips por imagen; varias subidas a la vez no saturan la CPU
 
-const TIPOS = ['moto', 'selfie', 'dano', 'perfil', 'moto_registro'];
+const TIPOS = ['moto', 'selfie', 'dano', 'perfil', 'moto_registro', 'comprobante', 'vereda'];
+const crypto = require('crypto');
 const MAX_BYTES = 15 * 1024 * 1024; // el original puede llegar sin comprimir si el celular no pudo hacerlo
 const MAX_DIA = 80;                 // fotos por usuario por día
 const FULL = { size: 1280, quality: 62 };
@@ -44,13 +45,17 @@ async function canSee(user, foto) {
     // La sede de la foto, o la sede de la persona o moto a la que está ligada
     const { rows: [x] } = await q(`
       SELECT COALESCE($2::int, (SELECT u.sede_id FROM users u WHERE u.foto_id=$1 LIMIT 1),
-        (SELECT m.sede_id FROM motos m WHERE m.foto_id=$1 LIMIT 1)) AS sede_id`, [foto.id, foto.sede_id]);
+        (SELECT m.sede_id FROM motos m WHERE m.foto_id=$1 LIMIT 1),
+        (SELECT l.sede_id FROM liq_transferencias t JOIN liquidaciones l ON l.id=t.liquidacion_id WHERE t.foto_id=$1 LIMIT 1),
+        (SELECT l.sede_id FROM liq_veredas v JOIN liquidaciones l ON l.id=v.liquidacion_id WHERE v.foto_id=$1 LIMIT 1)) AS sede_id`, [foto.id, foto.sede_id]);
     return x.sede_id != null && allowed.includes(x.sede_id);
   }
   // Mensajero: su foto de perfil o la foto de una moto que tenga o haya tenido asignada
   const { rows } = await q(`
     SELECT 1 FROM users WHERE id=$2 AND foto_id=$1
-    UNION ALL SELECT 1 FROM motos m JOIN asignaciones a ON a.moto_id=m.id WHERE m.foto_id=$1 AND a.user_id=$2 LIMIT 1`, [foto.id, user.id]);
+    UNION ALL SELECT 1 FROM motos m JOIN asignaciones a ON a.moto_id=m.id WHERE m.foto_id=$1 AND a.user_id=$2
+    UNION ALL SELECT 1 FROM liq_transferencias t JOIN liquidaciones l ON l.id=t.liquidacion_id WHERE t.foto_id=$1 AND l.user_id=$2
+    UNION ALL SELECT 1 FROM liq_veredas v JOIN liquidaciones l ON l.id=v.liquidacion_id WHERE v.foto_id=$1 AND l.user_id=$2 LIMIT 1`, [foto.id, user.id]);
   return rows.length > 0;
 }
 
@@ -68,9 +73,10 @@ function router(requireAny) {
     catch { return res.status(415).json({ error: 'El archivo no es una foto válida. Toma la foto otra vez.' }); }
     const sede = req.user.role === 'mensajero' ? req.user.sede_id : null;
     const { rows: [f] } = await q(`
-      INSERT INTO fotos (mime, data, thumb, bytes, bytes_original, ancho, alto, tipo, user_id, sede_id, optimizada)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,TRUE) RETURNING id`,
-      [img.mime, img.data, img.thumb, img.data.length, buf.length, img.ancho, img.alto, tipo, req.user.id, sede]);
+      INSERT INTO fotos (mime, data, thumb, bytes, bytes_original, ancho, alto, tipo, user_id, sede_id, optimizada, sha256)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,TRUE,$11) RETURNING id`,
+      [img.mime, img.data, img.thumb, img.data.length, buf.length, img.ancho, img.alto, tipo, req.user.id, sede,
+        crypto.createHash('sha256').update(buf).digest('hex')]); // huella del archivo original: detecta comprobantes reciclados
     res.status(201).json({ id: f.id, bytes: img.data.length });
   });
 
@@ -147,7 +153,9 @@ async function cleanup() {
         DELETE FROM fotos f WHERE f.created_at < now() - interval '3 days'
           AND NOT EXISTS (SELECT 1 FROM users u WHERE u.foto_id=f.id)
           AND NOT EXISTS (SELECT 1 FROM motos m WHERE m.foto_id=f.id)
-          AND NOT EXISTS (SELECT 1 FROM inspections i WHERE i.foto_moto_id=f.id OR i.foto_selfie_id=f.id OR f.id = ANY(i.fotos_dano))`);
+          AND NOT EXISTS (SELECT 1 FROM inspections i WHERE i.foto_moto_id=f.id OR i.foto_selfie_id=f.id OR f.id = ANY(i.fotos_dano))
+          AND NOT EXISTS (SELECT 1 FROM liq_transferencias t WHERE t.foto_id=f.id)
+          AND NOT EXISTS (SELECT 1 FROM liq_veredas v WHERE v.foto_id=f.id)`);
       await backfill(client);
     } finally { await client.query('SELECT pg_advisory_unlock(727002)'); }
   } catch (e) { console.error('[fotos] mantenimiento', e.message); }

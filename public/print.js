@@ -180,7 +180,33 @@
       ${footer()}`;
   }
 
-  const TIPOS = { inspeccion: ['Inspección', inspeccion], dia: ['Reporte del día', dia], mensajero: ['Reporte de mensajero', mensajero], periodo: ['Reporte del periodo', periodo] };
+  // ================= LIQUIDACIÓN =================
+  async function liquidacion() {
+    const l = await api('/api/admin/liq/' + encodeURIComponent(P.id));
+    const r = l.resultado || {}, $$ = n => (n < 0 ? '-$' : '$') + Math.abs(Math.round(n || 0)).toLocaleString('es-CO');
+    const EST = { EN_DILIGENCIAMIENTO: 'Sin enviar', ENVIADA: 'Por revisar', OBSERVADA: 'Devuelta', APROBADA: 'Aprobada', ANULADA: 'Anulada' };
+    const trs = l.operadores.flatMap(o => o.transferencias.map(t => ({ ...t, op: o.nombre })));
+    const ves = l.operadores.flatMap(o => o.veredas.map(v => ({ ...v, op: o.nombre })));
+    document.title = `Liquidación ${l.full_name} ${l.fecha}`;
+    return `${header('Liquidación diaria del mensajero', fL(l.fecha), [['N.º', String(l.id).padStart(6, '0')], ['Fecha', fF(l.fecha)], ['Estado', `<b>${esc(EST[l.estado])}</b>`]])}
+      <table class="kv"><tr><td class="k">Mensajero</td><td>${esc(l.full_name)}</td><td class="k">Sede</td><td>${esc(l.sede || '—')}</td></tr>
+        <tr><td class="k">Jornada</td><td>${esc(l.esquema_txt)}${l.linea > 1 ? ' · línea ' + l.linea : ''}</td><td class="k">Zona / mínimo</td><td>${l.zona_nombre ? esc(l.zona_nombre) + ' · ' + l.paqueteo_minimo + ' paquetes' + (l.minimo_motivo ? ' (especial: ' + esc(l.minimo_motivo) + ')' : '') : '—'}</td></tr></table>
+      <h2>Planilla y dinero por operador</h2>
+      <table class="g"><thead><tr><th>Operador</th><th class="c">Planilla</th><th class="c">Devueltos</th><th class="c">Dobles</th><th class="c">En oficina</th><th class="c">Gestionados</th><th class="c">Domicilios</th><th class="c">Cuotas</th><th class="c">Transf.</th><th class="c">Efectivo</th><th class="c">Veredas</th></tr></thead><tbody>
+      ${l.operadores.map(o => { const tr = o.transferencias.reduce((a, t) => a + t.monto, 0); return `<tr><td><b>${esc(o.nombre)}</b></td><td class="c">${o.planilla.total}</td><td class="c">${o.maneja_desglose ? o.planilla.devoluciones : '—'}</td><td class="c">${o.maneja_desglose ? o.planilla.dobles : '—'}</td><td class="c">${o.maneja_desglose ? o.planilla.dejados : '—'}</td><td class="c"><b>${o.planilla.total - o.planilla.dobles - o.planilla.dejados}</b></td><td class="c">${o.maneja_recaudo ? $$(o.recaudo.domicilios) : '—'}</td><td class="c">${o.maneja_recaudo ? $$(o.recaudo.cuotas) : '—'}</td><td class="c">${o.maneja_recaudo ? $$(tr) : '—'}</td><td class="c">${o.maneja_recaudo ? $$(o.recaudo.domicilios + o.recaudo.cuotas - tr) : '—'}</td><td class="c">${o.maneja_veredas ? o.veredas.length : '—'}</td></tr>`; }).join('')}
+      </tbody></table>
+      <h2>Resultado</h2>
+      ${kp([[r.gestionadosTotales, 'Paquetes gestionados'], [r.extrasAPagar, 'Extras sobre el mínimo'], [$$(r.totalAPagar), 'Total a pagar al mensajero', 'ok'], [$$(r.recaudoTotal), 'Efectivo recaudado'], [$$(r.efectivoNeto), r.efectivoNeto < 0 ? 'La empresa le debe' : 'Efectivo a entregar', r.efectivoNeto < 0 ? 'bad' : '']])}
+      <table class="kv"><tr><td class="k">Pago por paquetes</td><td>${r.paquetesPagables} × ${$$(r.tarifaAplicada)} = <b>${$$(r.pagoPaquetes)}</b></td><td class="k">Pago por veredas</td><td>${r.veredasTotales} × ${$$(l.tarifas.vereda)} = <b>${$$(r.pagoVeredas)}</b></td></tr>
+        <tr><td class="k">Otros pagos</td><td colspan="3">${$$(l.otros_pagos)}${l.otros_motivo ? ' · ' + esc(l.otros_motivo) : ''}</td></tr></table>
+      ${trs.length ? `<h2>Transferencias (${trs.length})</h2><table class="g"><thead><tr><th>Operador</th><th class="c">Valor</th><th>Canal</th><th>Referencia</th><th class="c">Hora</th><th>Titular</th><th>Verificación</th></tr></thead><tbody>
+        ${trs.map(t => `<tr><td>${esc(t.op)}</td><td class="c">${$$(t.monto)}</td><td>${esc(t.canal)}</td><td>${esc(t.referencia)}</td><td class="c">${h12(t.hora)}</td><td>${esc(t.titular || '')}</td><td>${esc(t.verificacion.toLowerCase())}${t.nota ? ': ' + esc(t.nota) : ''}</td></tr>`).join('')}</tbody></table>` : ''}
+      ${ves.length ? `<h2>Veredas (${ves.length})</h2><table class="g"><thead><tr><th>Operador</th><th>Municipio / vereda</th><th>Dirección</th><th>Paciente</th></tr></thead><tbody>${ves.map(v => `<tr><td>${esc(v.op)}</td><td>${esc(v.municipio)}</td><td>${esc(v.direccion || '')}</td><td>${esc(v.paciente || '')}</td></tr>`).join('')}</tbody></table>` : ''}
+      <div class="sig" style="margin-top:34px"><div>${esc(l.full_name)}<small>Mensajero · entrega ${$$(Math.max(0, r.efectivoNeto))}</small></div><div>${esc(l.aprobada_por_nombre || '&nbsp;')}<small>Liquidador · recibe</small></div></div>
+      ${footer(l.aprobada_at ? `Aprobada el ${esc(new Intl.DateTimeFormat('es-CO', { timeZone: 'America/Bogota', dateStyle: 'short', timeStyle: 'short' }).format(new Date(l.aprobada_at)))} · motor ${esc(l.engine_version || '')}` : 'Liquidación sin aprobar')}`;
+  }
+
+  const TIPOS = { liquidacion: ['Liquidación', liquidacion], inspeccion: ['Inspección', inspeccion], dia: ['Reporte del día', dia], mensajero: ['Reporte de mensajero', mensajero], periodo: ['Reporte del periodo', periodo] };
   $('pBtn').onclick = () => window.print();
   $('cBtn').onclick = () => { window.close(); setTimeout(() => history.length > 1 ? history.back() : location.replace('/admin'), 100); };
 

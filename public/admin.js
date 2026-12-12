@@ -4,7 +4,7 @@
   const $ = id => document.getElementById(id);
   const main = $('main');
   let META = null, TAB = 'resumen', refreshTimer = null, SEDE = '';
-  const TABS = ['resumen', 'alertas', 'inspecciones', 'hallazgos', 'mensajeros', 'motos', 'sedes', 'admins', 'ajustes'];
+  const TABS = ['resumen', 'alertas', 'inspecciones', 'hallazgos', 'liquidacion', 'mensajeros', 'motos', 'sedes', 'admins', 'ajustes'];
   // Las consultas de datos llevan la sede elegida en el selector
   const SIN_SEDE = /\/api\/admin\/(meta|sedes|admins|ajustes)/;
   const withSede = url => (!SEDE || SIN_SEDE.test(url) ? url : url + (url.includes('?') ? '&' : '?') + 'sede_id=' + SEDE);
@@ -131,8 +131,23 @@
     document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
     clearInterval(refreshTimer);
     main.innerHTML = '<p class="muted">Cargando…</p>';
-    ({ resumen, alertas, inspecciones, hallazgos, mensajeros, motos, sedes, admins, ajustes })[t]().catch(err => { main.innerHTML = `<div class="banner b-bad">${esc(err.message)}</div>`; });
+    ({ resumen, alertas, inspecciones, hallazgos, liquidacion, mensajeros, motos, sedes, admins, ajustes })[t]().catch(err => { main.innerHTML = `<div class="banner b-bad">${esc(err.message)}</div>`; });
   }
+  // ---------- Liquidación: módulo aparte, se carga al abrir la pestaña ----------
+  let liqScript = null;
+  function liquidacion() {
+    if (!liqScript) liqScript = new Promise((res, rej) => {
+      const sc = document.createElement('script'); sc.src = '/liq-admin.js?v=8';
+      sc.onload = res; sc.onerror = () => { liqScript = null; rej(new Error('No se pudo cargar el módulo de liquidación')); };
+      document.body.appendChild(sc);
+    });
+    return liqScript.then(() => window.LIQ_ADMIN.render());
+  }
+  window.ADM = {
+    api, esc, h12, fF, addDays, qs, toast, modal, closeModal, ask, formData, avatar, thumbUrl, fotoUrl, thumbs, printDoc, sedeName, multiSede, uploadPhoto,
+    main: () => main, meta: () => META, sede: () => SEDE, tab: () => TAB,
+    setTimer: (fn, ms) => { clearInterval(refreshTimer); refreshTimer = setInterval(fn, ms); },
+  };
   $('outBtn').onclick = async () => { await api('POST', '/api/logout', {}); location.replace('/login'); };
 
   // =====================================================================
@@ -501,6 +516,19 @@
     b.querySelector('#pfEdit').onclick = () => editUser(u, () => { if (TAB === 'mensajeros') mensajeros(); again(); });
   }
 
+  /** Zona y tipo de jornada por defecto para la liquidación (solo si alguna sede la tiene activa). */
+  async function liqDefaults(box, u) {
+    try {
+      const cfg = await api('GET', '/api/admin/liq/config');
+      if (!cfg.sedes.some(x => x.liquidacion_activa)) return;
+      const esq = cfg.esquemas.filter(e => e.valor !== 'NO_LABORO');
+      box.innerHTML = `<h3 style="margin:8px 0">💰 Liquidación <span class="muted small">(valores por defecto)</span></h3><div class="fgrid">
+        <label class="f"><span>Tipo de jornada</span><select name="liq_esquema">${esq.map(e => `<option value="${e.valor}" ${(u.liq_esquema || 'RUTA_ESTANDAR') === e.valor ? 'selected' : ''}>${esc(e.etiqueta)}</option>`).join('')}</select></label>
+        <label class="f"><span>Zona habitual</span><select name="liq_zona_id"><option value="">La elige el mensajero</option>${cfg.zonas.filter(z => z.active).map(z => `<option value="${z.id}" ${String(u.liq_zona_id) === String(z.id) ? 'selected' : ''}>${esc(z.nombre)} (mín. ${z.paqueteo_minimo})</option>`).join('')}</select></label>
+      </div>`;
+    } catch (e) { /* sin módulo de liquidación */ }
+  }
+
   function editUser(u, after) {
     const isNew = !u; u = u || { active: true };
     const v = k => esc(u[k] || '');
@@ -522,6 +550,7 @@
       <div class="fgrid">
         <label class="f"><span>🪪 Vencimiento de la licencia de conducción</span><input type="date" name="licencia_vence" value="${v('licencia_vence')}"></label>
       </div>
+      <div id="liqDef"></div>
       ${isNew ? `<h3 style="margin:8px 0">Moto principal <span class="muted small">(opcional, puedes agregar más después)</span></h3>
       <div class="fgrid">
         <label class="f"><span>Placa</span><input type="text" name="m_placa" maxlength="8" style="text-transform:uppercase" placeholder="ABC12D"></label>
@@ -538,6 +567,7 @@
       </div></form>`);
     b.querySelector('#cU').onclick = closeModal;
     bindPhotoFields(b, 'perfil');
+    liqDefaults(b.querySelector('#liqDef'), u);
     b.querySelector('#uf').onsubmit = async e => {
       e.preventDefault();
       const data = formData(e.target);

@@ -43,6 +43,7 @@ app.post('/api/login', login);
 app.post('/api/logout', logout);
 app.use('/api/fotos', fotos.router(requireRole(null)));
 app.use('/api/admin', requireRole('admin'), require('./routes-admin'));
+app.use('/api/liq', requireRole('mensajero'), require('./routes-liq-mensajero'));
 app.use('/api', requireRole('mensajero'), require('./routes-mensajero'));
 
 // Páginas

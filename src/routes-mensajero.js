@@ -10,7 +10,7 @@ const { ownPhotos } = require('./fotos');
 const r = express.Router();
 // Sede del mensajero y su hora límite efectiva
 async function sedeOf(u, settings) {
-  const { rows } = u.sede_id ? await q(`SELECT id, nombre, hora_limite FROM sedes WHERE id=$1`, [u.sede_id]) : { rows: [] };
+  const { rows } = u.sede_id ? await q(`SELECT id, nombre, hora_limite, liquidacion_activa FROM sedes WHERE id=$1`, [u.sede_id]) : { rows: [] };
   const sede = rows[0] || null;
   return { sede, limite: (sede && sede.hora_limite) || settings.hora_limite };
 }
@@ -31,6 +31,7 @@ r.get('/me', async (req, res) => {
     hoy: { fecha: now.date, hora: now.hhmm, hora_limite: limite, laboral: T.isWorkday(now.date, settings), festivo: T.holidayName(now.date), inspeccion: rows[0] || null },
     motos,
     fotos: { moto: !!settings.foto_moto_obligatoria, selfie: !!settings.selfie_obligatoria },
+    liquidacion: { activa: !!(sede && sede.liquidacion_activa) },
     checks: CHECKS.map(({ key, label, group, critical }) => ({ key, label, group, critical })),
   });
 });

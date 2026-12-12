@@ -163,3 +163,53 @@ body.dlg-open{overflow:hidden}
 .phx{position:absolute;top:3px;right:3px;width:24px;height:24px;border-radius:50%;border:0;background:rgba(15,23,42,.65);color:#fff;font-size:.75rem;cursor:pointer}
 .phadd{width:76px;height:76px;border:2px dashed #9fb3c8;border-radius:10px;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:1.5rem;color:var(--pri2);cursor:pointer;background:#f6f9fc}
 .phadd span{font-size:.7rem;font-weight:700}
+/* ---------- Pestañas del mensajero ---------- */
+.mtabs{display:grid;grid-template-columns:1fr 1fr;gap:6px;background:var(--pri);padding:0 10px 10px}
+.mtabs button{border:0;border-radius:10px;min-height:42px;font-weight:700;background:rgba(255,255,255,.12);color:#dfe8f3;cursor:pointer}
+.mtabs button.on{background:#fff;color:var(--pri)}
+/* ---------- Liquidación (mensajero) ---------- */
+.lqhead .lqh1{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.lqop{padding:10px 0;border-top:1px solid var(--line)}
+.lqop:first-of-type{border-top:0;padding-top:0}
+.lqopn{font-weight:800;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.lqg{font-size:.78rem;font-weight:700;color:var(--ok);background:var(--okbg);border-radius:999px;padding:2px 8px}
+.lqg:empty{display:none}
+input.lqn.big{font-size:1.4rem;font-weight:800;text-align:center}
+.row3.lqmini{grid-template-columns:1fr 1fr 1fr}
+.lqmini label.f span{font-size:.75rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lqmini input{text-align:center}
+.lqmoney{position:relative}
+.lqmoney i{position:absolute;left:12px;top:50%;transform:translateY(-50%);font-style:normal;color:var(--muted);font-weight:700}
+.lqmoney input{padding-left:26px;font-weight:700;font-size:1.1rem}
+.lqlist{display:grid;gap:8px;margin-bottom:10px}
+.lqit{position:relative;display:flex;gap:10px;align-items:center;border:1px solid var(--line);border-radius:12px;padding:8px 36px 8px 8px;background:#fafcfe}
+.lqit.bad{border-color:var(--bad);background:var(--badbg)}
+.lqit img,.lqic{width:52px;height:52px;border-radius:8px;object-fit:cover;flex:none;background:#eef1f5;display:flex;align-items:center;justify-content:center;font-size:1.5rem}
+.lqtx{display:flex;flex-direction:column;min-width:0}
+.lqtx span{font-size:.82rem;color:var(--muted);overflow-wrap:anywhere}
+.lqv{font-size:.75rem;font-weight:700}.lqv.ok{color:var(--ok)}.lqv.bad{color:var(--bad)}
+.lqdel{top:50%;transform:translateY(-50%);right:6px}
+.lqres h2{margin-bottom:8px}
+.lqbig{background:var(--pri);color:#fff;border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;align-items:center;margin-bottom:10px}
+.lqbig span{font-size:.85rem;opacity:.85}.lqbig b{font-size:1.7rem;letter-spacing:.01em}
+.lqbig.neg{background:var(--warn)}
+.lqt{width:100%;border-collapse:collapse;font-size:.92rem}
+.lqt td{padding:6px 0;border-top:1px solid var(--line)}
+.lqt td:last-child{text-align:right;font-weight:700;white-space:nowrap}
+.lqt tr.t td{font-weight:800;color:var(--ok);font-size:1rem}
+.lqul{margin:6px 0 0;padding-left:18px;font-weight:400}
+.lqchips{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 10px}
+.lqchip{border:1.5px solid #c9d2dc;border-radius:999px;padding:8px 12px;background:#fff;font-weight:700;font-size:.85rem;color:var(--muted);cursor:pointer}
+.lqchip.on{border-color:var(--pri2);background:#eef4fb;color:var(--pri)}
+.lqchip.r{position:relative;padding:0;border:0;background:none}
+.lqchip.r input{position:absolute;opacity:0;pointer-events:none}
+.lqchip.r span{display:block;border:1.5px solid #c9d2dc;border-radius:999px;padding:9px 13px;background:#fff}
+.lqchip.r input:checked+span{border-color:var(--pri2);background:#eef4fb;color:var(--pri)}
+.lqchip.r input:focus-visible+span{outline:2px solid var(--pri2)}
+.lql{display:block;font-size:.85rem;color:var(--muted);margin-bottom:4px}
+.lqsheet{text-align:left;max-height:92vh;overflow:auto}
+.lqsheet h3{text-align:center;margin-bottom:12px}
+.lqph{min-height:110px}
+.lqph.phimg{aspect-ratio:auto;height:150px}
+.lqph.miss{border-color:var(--bad);background:var(--badbg)}
+#liq input:disabled{background:#f6f8fb;color:var(--ink);-webkit-text-fill-color:var(--ink);opacity:1}

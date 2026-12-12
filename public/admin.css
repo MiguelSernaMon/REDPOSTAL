@@ -176,3 +176,40 @@ img.av{object-fit:cover;display:block}
 .seg2 input:checked+span{border-color:var(--pri2);background:#eef4fb}
 @media (max-width:600px){.mlist{grid-template-columns:1fr}.mbig{width:100%;height:auto;aspect-ratio:4/3}}
 .pclear[hidden]{display:none}
+/* ---------- Liquidación ---------- */
+.daynav{display:flex;gap:6px;align-items:flex-end}
+.daynav label.f{min-width:150px}
+.daynav .btn{min-height:48px}
+.lqtab td{vertical-align:middle}
+.lqtab .lqal{max-width:340px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--bad)}
+.lqtab tr.off td{opacity:.5}
+.lqtab tr.lqsin td{background:#fafbfc}
+b.neg{color:var(--warn)}
+table.t tr.off td{opacity:.55}
+.lqalerts .al{margin:6px 0}
+.lqgrid{display:grid;grid-template-columns:1.2fr 1fr;gap:12px}
+.lqgrid .card{margin:0}
+@media (max-width:860px){.lqgrid{grid-template-columns:1fr}}
+.lqbig2{background:var(--pri);color:#fff;border-radius:12px;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:10px}
+.lqbig2 span{font-size:.85rem;opacity:.85}.lqbig2 b{font-size:1.5rem}
+.lqbig2.neg{background:var(--warn)}
+.lqsum table.t td{padding:6px 4px}
+.lqtrs{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px}
+.lqtr{display:flex;gap:10px;border:1px solid var(--line);border-left:5px solid #94a3b8;border-radius:10px;padding:8px;background:#fff}
+.lqtr.verificada{border-left-color:var(--ok)}.lqtr.rechazada{border-left-color:var(--bad);background:var(--badbg)}
+.lqtr img{width:84px;height:110px;object-fit:cover;border-radius:8px;background:#eef1f5;display:block}
+.lqtr .w{flex:1;min-width:0}
+.lqnof{width:84px;height:110px;border-radius:8px;background:var(--badbg);color:var(--bad);display:flex;align-items:center;justify-content:center;font-size:.8rem;font-weight:700;text-align:center}
+.lqvimg{width:44px;height:44px;object-fit:cover;border-radius:6px}
+.lqacts{border-top:1px solid var(--line);padding-top:12px;position:sticky;bottom:-18px;background:#fff;padding-bottom:4px}
+/* Interruptor */
+.sw{display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:.85rem;font-weight:600;color:var(--muted)}
+.sw input{position:absolute;opacity:0;pointer-events:none}
+.sw i{width:44px;height:26px;border-radius:13px;background:#cbd5e1;position:relative;transition:background .15s;flex:none}
+.sw i::after{content:'';position:absolute;left:3px;top:3px;width:20px;height:20px;border-radius:50%;background:#fff;transition:transform .15s;box-shadow:0 1px 2px rgba(0,0,0,.2)}
+.sw input:checked+i{background:var(--ok)}
+.sw input:checked+i::after{transform:translateX(18px)}
+.sw input:checked~span{color:var(--ok)}
+.sw input:focus-visible+i{outline:2px solid var(--pri2)}
+.lqpl input{width:76px;min-height:36px;padding:6px 8px;text-align:right}
+.lqpl input.m{width:110px}

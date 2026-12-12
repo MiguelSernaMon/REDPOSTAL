@@ -31,6 +31,7 @@ const DEFAULT_SETTINGS = {
   foto_moto_obligatoria: true,   // la inspección exige foto de la moto
   selfie_obligatoria: true,      // la inspección exige foto del mensajero
   meses_fotos: 4,                // borrar fotos de inspecciones más viejas que N meses (0 = nunca)
+  liq_hora_corte: '20:00',       // liquidación: enviada después de esta hora = alerta A-11
 };
 
 // Migraciones versionadas. Agregue nuevas al final, nunca edite las existentes.
@@ -232,6 +233,133 @@ const MIGRATIONS = [
    ALTER TABLE fotos ADD COLUMN optimizada BOOLEAN NOT NULL DEFAULT FALSE;
    CREATE INDEX fotos_pendientes_idx ON fotos (id) WHERE NOT optimizada;
    UPDATE settings SET value = jsonb_set(value, '{meses_fotos}', '4') WHERE key='general';`,
+
+  // 5. Módulo de liquidación diaria (núcleo de Liquiminator). Apagado por defecto en todas las sedes.
+  `ALTER TABLE sedes ADD COLUMN liquidacion_activa BOOLEAN NOT NULL DEFAULT FALSE;
+   ALTER TABLE fotos ADD COLUMN sha256 TEXT;
+   CREATE INDEX fotos_sha_idx ON fotos (sha256);
+
+   CREATE TABLE liq_operadores (
+     id             SERIAL PRIMARY KEY,
+     codigo         TEXT NOT NULL,
+     nombre         TEXT NOT NULL,
+     maneja_recaudo BOOLEAN NOT NULL DEFAULT TRUE,  -- efectivo, cuotas y transferencias
+     maneja_desglose BOOLEAN NOT NULL DEFAULT TRUE, -- planilla con devoluciones/dobles/dejados; si no, solo gestionados
+     maneja_veredas BOOLEAN NOT NULL DEFAULT TRUE,
+     orden          INTEGER NOT NULL DEFAULT 0,
+     active         BOOLEAN NOT NULL DEFAULT TRUE
+   );
+   CREATE UNIQUE INDEX liq_operadores_codigo_uq ON liq_operadores (upper(codigo));
+
+   CREATE TABLE liq_zonas (
+     id              SERIAL PRIMARY KEY,
+     nombre          TEXT NOT NULL,
+     sede_id         INTEGER REFERENCES sedes(id),  -- NULL = zona compartida por todas las sedes
+     paqueteo_minimo INTEGER NOT NULL CHECK (paqueteo_minimo >= 0),
+     active          BOOLEAN NOT NULL DEFAULT TRUE,
+     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+   );
+   CREATE UNIQUE INDEX liq_zonas_nombre_uq ON liq_zonas (upper(nombre), COALESCE(sede_id, 0));
+
+   CREATE TABLE liq_tarifas (
+     id            SERIAL PRIMARY KEY,
+     codigo        TEXT NOT NULL CHECK (codigo IN ('EXTRA_ESTANDAR','EXTRA_PRIORITARIO','VEREDA','EXTERNO_RUTA','EXTERNO_PRIORITARIO')),
+     valor         INTEGER NOT NULL CHECK (valor >= 0),
+     vigente_desde DATE NOT NULL,
+     created_by    INTEGER,
+     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+     UNIQUE (codigo, vigente_desde)
+   );
+
+   ALTER TABLE users ADD COLUMN liq_zona_id INTEGER REFERENCES liq_zonas(id);
+   ALTER TABLE users ADD COLUMN liq_esquema TEXT;
+
+   CREATE TABLE liquidaciones (
+     id               BIGSERIAL PRIMARY KEY,
+     user_id          INTEGER NOT NULL REFERENCES users(id),
+     sede_id          INTEGER REFERENCES sedes(id),
+     fecha            DATE NOT NULL,
+     linea            SMALLINT NOT NULL DEFAULT 1,
+     esquema          TEXT NOT NULL CHECK (esquema IN ('RUTA_ESTANDAR','PRIORITARIO','APOYO_EXTERNO_RUTA','APOYO_EXTERNO_PRIORITARIO','NO_LABORO')),
+     zona_id          INTEGER REFERENCES liq_zonas(id),
+     zona_nombre      TEXT,
+     paqueteo_minimo  INTEGER NOT NULL DEFAULT 0,   -- congelado al asignar la zona (R-03)
+     minimo_motivo    TEXT,                         -- mínimo especial puesto por el liquidador
+     tarifas          JSONB,                        -- congeladas al aprobar (R-15)
+     otros_pagos      INTEGER NOT NULL DEFAULT 0,
+     otros_motivo     TEXT,
+     estado           TEXT NOT NULL DEFAULT 'EN_DILIGENCIAMIENTO'
+                      CHECK (estado IN ('EN_DILIGENCIAMIENTO','ENVIADA','OBSERVADA','APROBADA','ANULADA')),
+     resultado        JSONB,
+     engine_version   TEXT,
+     bloqueantes      JSONB NOT NULL DEFAULT '[]',
+     alertas          JSONB NOT NULL DEFAULT '[]',
+     semaforo         TEXT,                         -- ROJA | AMARILLA | LIMPIA
+     nota             TEXT,                         -- observación del liquidador o motivo de anulación
+     enviada_at       TIMESTAMPTZ,
+     aprobada_at      TIMESTAMPTZ,
+     aprobada_por     INTEGER,
+     created_by       INTEGER,
+     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+     updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+     UNIQUE (user_id, fecha, linea)
+   );
+   CREATE INDEX liquidaciones_fecha_idx ON liquidaciones (fecha, sede_id);
+   CREATE INDEX liquidaciones_estado_idx ON liquidaciones (estado);
+
+   CREATE TABLE liq_lineas (
+     liquidacion_id      BIGINT NOT NULL REFERENCES liquidaciones(id) ON DELETE CASCADE,
+     operador_id         INTEGER NOT NULL REFERENCES liq_operadores(id),
+     total_planilla      INTEGER NOT NULL DEFAULT 0 CHECK (total_planilla >= 0),
+     devoluciones        INTEGER NOT NULL DEFAULT 0 CHECK (devoluciones >= 0),
+     dobles              INTEGER NOT NULL DEFAULT 0 CHECK (dobles >= 0),
+     dejados_oficina     INTEGER NOT NULL DEFAULT 0 CHECK (dejados_oficina >= 0),
+     efectivo_domicilios INTEGER NOT NULL DEFAULT 0 CHECK (efectivo_domicilios >= 0),
+     efectivo_cuotas     INTEGER NOT NULL DEFAULT 0 CHECK (efectivo_cuotas >= 0),
+     PRIMARY KEY (liquidacion_id, operador_id)
+   );
+
+   CREATE TABLE liq_transferencias (
+     id             BIGSERIAL PRIMARY KEY,
+     liquidacion_id BIGINT NOT NULL REFERENCES liquidaciones(id) ON DELETE CASCADE,
+     operador_id    INTEGER NOT NULL REFERENCES liq_operadores(id),
+     monto          INTEGER NOT NULL CHECK (monto > 0),
+     canal          TEXT NOT NULL CHECK (canal IN ('NEQUI','DAVIPLATA','BANCOLOMBIA','TRANSFIYA','PSE','OTRO')),
+     referencia     TEXT NOT NULL,
+     hora           TEXT,                          -- HH:MM del comprobante (la fecha es la de la jornada)
+     titular        TEXT,
+     foto_id        BIGINT REFERENCES fotos(id) ON DELETE SET NULL,
+     verificacion   TEXT NOT NULL DEFAULT 'PENDIENTE' CHECK (verificacion IN ('PENDIENTE','VERIFICADA','RECHAZADA')),
+     nota           TEXT,
+     created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+   );
+   CREATE INDEX liq_transferencias_liq_idx ON liq_transferencias (liquidacion_id);
+   CREATE INDEX liq_transferencias_ref_idx ON liq_transferencias (canal, upper(referencia));
+
+   CREATE TABLE liq_veredas (
+     id             BIGSERIAL PRIMARY KEY,
+     liquidacion_id BIGINT NOT NULL REFERENCES liquidaciones(id) ON DELETE CASCADE,
+     operador_id    INTEGER NOT NULL REFERENCES liq_operadores(id),
+     municipio      TEXT NOT NULL,
+     direccion      TEXT,
+     paciente       TEXT,
+     foto_id        BIGINT REFERENCES fotos(id) ON DELETE SET NULL,
+     created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+   );
+   CREATE INDEX liq_veredas_liq_idx ON liq_veredas (liquidacion_id);
+
+   -- Configuración inicial tomada de Liquiminator (formato.xlsx, hoja BASE)
+   INSERT INTO liq_operadores (codigo, nombre, maneja_recaudo, maneja_desglose, maneja_veredas, orden) VALUES
+     ('HELPHARMA','Helpharma',TRUE,TRUE,TRUE,1), ('DISWIFARMA','Diswifarma',TRUE,TRUE,TRUE,2), ('EVEDIZA','Evediza',FALSE,FALSE,FALSE,3);
+   INSERT INTO liq_zonas (nombre, paqueteo_minimo) VALUES
+     ('NORTE (COPACABANA - GIRARDOTA - BARBOSA)',45), ('NIQUIA',50), ('CABAÑAS - BELLO',50), ('CASTILLA',50), ('ROBLEDO',50),
+     ('COLORES - CALAZANS - SAN CRISTOBAL',45), ('LA FLORESTA - SAN JAVIER',50), ('CONQUISTADORES - LAURELES',50), ('BELEN',50),
+     ('GUAYABAL',50), ('ITAGUI 1',50), ('ITAGUI 2',50), ('PRADO - ESTRELLA',45), ('CALDAS',45), ('SABANETA',50), ('ENVIGADO 1',50),
+     ('ENVIGADO 2',50), ('ENVIGADO - POBLADO',50), ('POBLADO SUR',50), ('POBLADO NORTE',50), ('BUENOS AIRES',50),
+     ('CAICEDO VILLA HERMOSA',50), ('POPULARES',50), ('CENTRO',45), ('PRIORITARIO',20), ('RIONEGRO ADMINISTRATIVO',30), ('RIONEGRO',35);
+   INSERT INTO liq_tarifas (codigo, valor, vigente_desde) VALUES
+     ('EXTRA_ESTANDAR',2000,'2026-01-01'), ('EXTRA_PRIORITARIO',3000,'2026-01-01'), ('VEREDA',3300,'2026-01-01'),
+     ('EXTERNO_RUTA',3000,'2026-01-01'), ('EXTERNO_PRIORITARIO',8800,'2026-01-01');`,
 ];
 
 async function migrate() {

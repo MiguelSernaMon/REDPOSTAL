@@ -32,6 +32,7 @@ r.use(async (req, res, next) => {
   next();
 });
 const canSede = (req, sid) => !req.allowed || (sid != null && req.allowed.includes(sid));
+r.use('/liq', require('./routes-liq-admin'));
 const superOnly = (req, res, next) => (req.user.super_admin ? next() : res.status(403).json({ error: 'Solo el administrador general puede hacer esto' }));
 
 async function sedesVisibles(req, soloActivas) {
@@ -216,7 +217,7 @@ r.delete('/admins/:id', superOnly, async (req, res) => {
 
 // ---------- Mensajeros ----------
 const USER_COLS = `u.id, u.username, u.full_name, u.documento, u.telefono, u.area, u.responsable, u.foto_id,
-  u.licencia_vence, u.active, u.last_login_at, u.created_at, u.sede_id`;
+  u.licencia_vence, u.active, u.last_login_at, u.created_at, u.sede_id, u.liq_zona_id, u.liq_esquema`;
 
 /** Mensajero dentro del alcance del admin, o null. */
 async function ownMessenger(req, uid) {
@@ -257,6 +258,15 @@ async function checkSedeDestino(req, sid) {
   return null;
 }
 
+/** Zona y esquema de liquidación por defecto (opcionales). */
+const ESQ = ['RUTA_ESTANDAR', 'PRIORITARIO', 'APOYO_EXTERNO_RUTA', 'APOYO_EXTERNO_PRIORITARIO'];
+async function guardarLiqDefaults(uid, b) {
+  if (b.liq_esquema === undefined && b.liq_zona_id === undefined) return;
+  const esq = ESQ.includes(b.liq_esquema) ? b.liq_esquema : null;
+  const zona = id(b.liq_zona_id);
+  await q(`UPDATE users SET liq_esquema=$2, liq_zona_id=(SELECT id FROM liq_zonas WHERE id=$3) WHERE id=$1`, [uid, esq, zona]);
+}
+
 /** Foto subida por este admin (o que ya era del usuario). */
 async function fotoValida(req, fid, actual) {
   if (!fid) return null;
@@ -289,6 +299,7 @@ r.post('/mensajeros', async (req, res) => {
       const r2 = await asignarMoto(req, uid, p.sede_id, { ...b.moto, tipo: 'fija', principal: true });
       if (r2.error) moto = { error: r2.error }; else moto = r2.moto;
     }
+    await guardarLiqDefaults(uid, b);
     audit(req.user.id, 'mensajero_creado', { id: uid, username, sede_id: p.sede_id });
     res.status(201).json({ id: uid, moto });
   } catch (e) {
@@ -318,6 +329,7 @@ r.put('/mensajeros/:id', async (req, res) => {
       WHERE id=$1`,
       [uid, p.full_name, p.documento, p.telefono, p.area, p.responsable, p.licencia_vence, b.active !== false, username, p.sede_id, foto]);
     if (foto) await q(`UPDATE fotos SET sede_id=$2 WHERE id=$1`, [foto, p.sede_id]);
+    await guardarLiqDefaults(uid, b);
     audit(req.user.id, 'mensajero_editado', { id: uid, sede_id: p.sede_id });
     res.json({ ok: true });
   } catch (e) {

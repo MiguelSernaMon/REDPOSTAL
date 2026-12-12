@@ -32,9 +32,9 @@
     $('hdr').firstChild.nodeValue = j.user.nombre;
     $('sub').textContent = (j.user.sede ? j.user.sede + ' · ' : '') + fmtFecha(j.hoy.fecha) + ' · límite ' + h12(j.hoy.hora_limite);
     DRAFT_KEY = 'insp_' + j.user.id + '_' + j.hoy.fecha;
-    if (j.hoy.inspeccion) return showDone(j.hoy.inspeccion, true);
-    renderStatus();
-    renderForm();
+    if (j.hoy.inspeccion) showDone(j.hoy.inspeccion, true);
+    else { renderStatus(); renderForm(); }
+    if (j.liquidacion && j.liquidacion.activa) initTabs();
   }).catch(function (e) {
     $('status').innerHTML = '<div class="banner b-bad">No se pudo cargar. ' + esc(e.message === 'Failed to fetch' ? 'Revisa tu conexión.' : e.message) + ' <button class="btn sm sec" id="retry">Reintentar</button></div>';
     $('retry').addEventListener('click', function () { location.reload(); });
@@ -378,10 +378,51 @@
       '<p><span class="pill ' + pillFor(res) + '" style="font-size:1rem;padding:6px 14px">' + esc(res.toUpperCase()) + '</span></p>' +
       '<p>' + msg + '</p>' +
       (fallas && fallas.length ? '<p class="small" style="color:var(--bad)">No cumple: ' + esc(fallas.join(', ')) + '</p>' : '') +
-      '<p class="muted small">Registrada a las ' + h12(insp.hora_local) + (insp.tarde ? ' · <b style="color:var(--warn)">fuera de la hora límite</b>' : ' · a tiempo') + '</p>';
+      '<p class="muted small">Registrada a las ' + h12(insp.hora_local) + (insp.tarde ? ' · <b style="color:var(--warn)">fuera de la hora límite</b>' : ' · a tiempo') + '</p>' +
+      (ME && ME.liquidacion && ME.liquidacion.activa ? '<p style="margin-top:16px"><button type="button" class="btn sec" id="goLiq">💰 Al final del día: hacer mi liquidación</button></p>' : '');
     $('done').classList.remove('hidden');
+    if ($('goLiq')) $('goLiq').addEventListener('click', function () { showTab('liq'); });
     window.scrollTo(0, 0);
   }
+
+  // ---------- Pestañas: inspección / liquidación (solo si la sede tiene liquidación) ----------
+  var TAB = 'insp', liqLoaded = false, footWas = false;
+  function initTabs() {
+    $('mtabs').classList.remove('hidden');
+    var bs = $('mtabs').getElementsByTagName('button');
+    for (var i = 0; i < bs.length; i++) bs[i].addEventListener('click', function () { showTab(this.getAttribute('data-tab')); });
+    if (location.hash === '#liq') showTab('liq');
+  }
+  function showTab(t) {
+    if (t === TAB) return;
+    TAB = t;
+    var bs = $('mtabs').getElementsByTagName('button');
+    for (var i = 0; i < bs.length; i++) { var on = bs[i].getAttribute('data-tab') === t; bs[i].className = on ? 'on' : ''; bs[i].setAttribute('aria-selected', on); }
+    var insp = ['status', 'form', 'done'];
+    if (t === 'liq') {
+      footWas = !$('foot').classList.contains('hidden');
+      insp.forEach(function (id) { $(id).setAttribute('data-was', $(id).classList.contains('hidden') ? '0' : '1'); $(id).classList.add('hidden'); });
+      $('foot').classList.add('hidden');
+      $('liq').classList.remove('hidden');
+      if (!liqLoaded) {
+        liqLoaded = true;
+        $('liq').innerHTML = '<div class="card"><p class="muted">Cargando liquidación…</p></div>';
+        var sc = document.createElement('script'); sc.src = '/liq-m.js?v=8';
+        sc.onerror = function () { liqLoaded = false; $('liq').innerHTML = '<div class="banner b-bad">No se pudo cargar. Revisa tu conexión.</div>'; };
+        document.body.appendChild(sc);
+      } else if (window.LIQ_M) window.LIQ_M.show();
+      try { history.replaceState(null, '', '#liq'); } catch (e) { }
+    } else {
+      $('liq').classList.add('hidden');
+      if (window.LIQ_M) window.LIQ_M.hide();
+      insp.forEach(function (id) { if ($(id).getAttribute('data-was') === '1') $(id).classList.remove('hidden'); });
+      if (footWas) $('foot').classList.remove('hidden');
+      try { history.replaceState(null, '', location.pathname); } catch (e) { }
+    }
+    window.scrollTo(0, 0);
+  }
+  // Utilidades compartidas con liq-m.js
+  window.MAPP = { api: api, esc: esc, toast: toast, compress: compress, toBlob: toBlob, fmtFecha: fmtFecha, h12: h12, me: function () { return ME; }, tab: function () { return TAB; } };
 
   // ---------- Menú ----------
   $('menuBtn').addEventListener('click', function () { $('menu').classList.toggle('hidden'); });
