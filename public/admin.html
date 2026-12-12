@@ -6,12 +6,16 @@
 <meta name="theme-color" content="#1f3a5f">
 <title>Administración · Inspección Preoperacional</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/app.css?v=8">
-<link rel="stylesheet" href="/admin.css?v=8">
+<link rel="stylesheet" href="/app.css?v=9">
+<link rel="stylesheet" href="/admin.css?v=9">
 </head>
 <body class="adm">
 <header class="top">
-  <h1>Inspección Preoperacional<small id="clock">Administración</small></h1>
+  <h1><span id="appTitle">Inspección Preoperacional</span><small id="clock">Administración</small></h1>
+  <div class="modsw" id="modsw" role="tablist" aria-label="Módulo">
+    <button type="button" role="tab" data-mod="insp" class="on" aria-selected="true">🛵 <span>Inspección</span></button>
+    <button type="button" role="tab" data-mod="liq" aria-selected="false">💰 <span>Liquidación</span></button>
+  </div>
   <select id="sedeSel" class="sedesel hidden" aria-label="Sede"></select>
   <button id="outBtn" type="button">Salir</button>
 </header>
@@ -20,16 +24,22 @@
   <button data-t="alertas">🔔 Alertas <span class="badge hidden" id="alertBadge"></span></button>
   <button data-t="inspecciones">📋 Inspecciones</button>
   <button data-t="hallazgos">🛠 Hallazgos</button>
-  <button data-t="liquidacion">💰 Liquidación</button>
   <button data-t="mensajeros">👤 Mensajeros</button>
   <button data-t="motos">🏍 Motos</button>
   <button data-t="sedes">🏢 Sedes</button>
   <button data-t="admins" id="tabAdmins" class="hidden">👥 Administradores</button>
   <button data-t="ajustes">⚙️ Ajustes</button>
 </nav>
+<nav class="tabs tabs-liq hidden" id="tabsLiq">
+  <button data-t="liq-hoja">📋 Hoja del día <span class="badge hidden" id="liqBadge"></span></button>
+  <button data-t="liq-historial">🗓 Historial</button>
+  <button data-t="liq-informe">📊 Informe</button>
+  <button data-t="liq-seguimiento">👤 Seguimiento</button>
+  <button data-t="liq-config">⚙️ Configuración</button>
+</nav>
 <main class="awrap" id="main"></main>
 <div class="modal hidden" id="modal"><div class="mbox" role="dialog" aria-modal="true"><button class="mx" id="mx" type="button" aria-label="Cerrar">✕</button><div id="mbody"></div></div></div>
-<script src="/dialog.js?v=8"></script>
-<script src="/admin.js?v=8"></script>
+<script src="/dialog.js?v=9"></script>
+<script src="/admin.js?v=9"></script>
 </body>
 </html>

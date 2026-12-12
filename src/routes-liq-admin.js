@@ -6,6 +6,7 @@ const T = require('./time');
 const S = require('./liq/service');
 const { sedeSql } = require('./analytics');
 const { exportDia, exportPeriodo } = require('./liq/export');
+const R = require('./liq/reportes');
 const { ownPhotos } = require('./fotos');
 
 const r = express.Router();
@@ -22,19 +23,6 @@ async function own(req, res) {
   return x;
 }
 
-/** Fila resumida para la consola. */
-function fila(l) {
-  const r0 = l.resultado || {};
-  return {
-    id: l.id, user_id: l.user_id, nombre: l.full_name, foto_id: l.user_foto, sede: l.sede, sede_id: l.sede_id, linea: l.linea,
-    estado: l.estado, esquema: l.esquema, esquema_txt: S.ESQUEMAS[l.esquema].corto, zona_id: l.zona_id, zona: l.zona_nombre,
-    minimo: l.paqueteo_minimo, minimo_especial: !!l.minimo_motivo,
-    gestionados: r0.gestionadosTotales || 0, extras: r0.extrasAPagar || 0, recaudo: r0.recaudoTotal || 0,
-    pagamos: r0.totalAPagar || 0, neto: r0.efectivoNeto || 0,
-    semaforo: l.semaforo, alertas: l.alertas || [], bloqueantes: l.bloqueantes || [], enviada_at: l.enviada_at,
-  };
-}
-
 // ---------- Configuración ----------
 r.get('/config', async (req, res) => {
   const settings = await getSettings();
@@ -44,9 +32,10 @@ r.get('/config', async (req, res) => {
     q(`SELECT z.*, s.nombre AS sede FROM liq_zonas z LEFT JOIN sedes s ON s.id=z.sede_id
        WHERE (z.sede_id IS NULL${req.allowed ? ' OR z.sede_id = ANY($1::int[])' : ' OR true'}) ORDER BY z.active DESC, z.nombre`, req.allowed ? [req.allowed] : []),
     q(`SELECT t.*, u.full_name AS autor FROM liq_tarifas t LEFT JOIN users u ON u.id=t.created_by ORDER BY codigo, vigente_desde DESC`),
-    q(`SELECT s.id, s.nombre, s.liquidacion_activa, (SELECT count(*) FROM users u WHERE u.sede_id=s.id AND u.role='mensajero' AND u.active AND u.deleted_at IS NULL) AS mensajeros
+    q(`SELECT s.id, s.nombre, s.liquidacion_activa, s.liq_campos, (SELECT count(*) FROM users u WHERE u.sede_id=s.id AND u.role='mensajero' AND u.active AND u.deleted_at IS NULL) AS mensajeros
        FROM sedes s WHERE s.active${sedeSql('s.id', req.allowed, p)} ORDER BY s.nombre`, p),
   ]);
+  sedes.forEach(x => { x.campos = S.camposSede(x.liq_campos); delete x.liq_campos; });
   res.json({
     operadores, zonas, sedes, hora_corte: settings.liq_hora_corte,
     tarifas_vigentes: await S.tarifasPara(T.today()), tarifas, tarifa_txt: S.TARIFA_TXT, tarifa_key: S.TARIFA_KEY,
@@ -144,37 +133,86 @@ r.post('/tarifas', superOnly, async (req, res) => {
   res.json({ ok: true, recalculadas: rows.length });
 });
 
-// ---------- Consola del día ----------
-r.get('/dia', async (req, res) => {
-  const fecha = T.isDate(req.query.fecha) ? req.query.fecha : T.today();
-  const p1 = [fecha];
-  const { rows: liqs } = await q(`
-    SELECT l.*, u.full_name, u.foto_id AS user_foto, s.nombre AS sede FROM liquidaciones l JOIN users u ON u.id=l.user_id LEFT JOIN sedes s ON s.id=l.sede_id
-    WHERE l.fecha=$1${sedeSql('l.sede_id', req.sedes, p1)} ORDER BY u.full_name, l.linea`, p1);
-  // Mensajeros activos que aún no tienen liquidación ese día (si la sede la tiene apagada, la llena el liquidador)
-  const p2 = [fecha];
-  const { rows: faltan } = await q(`
-    SELECT u.id, u.full_name, u.foto_id, s.nombre AS sede, u.sede_id, s.liquidacion_activa AS activa FROM users u JOIN sedes s ON s.id=u.sede_id
-    WHERE u.role='mensajero' AND u.active AND u.deleted_at IS NULL AND s.active${sedeSql('u.sede_id', req.sedes, p2)}
-      AND NOT EXISTS (SELECT 1 FROM liquidaciones l WHERE l.user_id=u.id AND l.fecha=$1)
-    ORDER BY u.full_name`, p2);
-  const filas = liqs.map(fila);
-  const vivas = filas.filter(f => f.estado !== 'ANULADA');
-  const sum = k => vivas.reduce((a, f) => a + f[k], 0);
-  const cuenta = pred => vivas.filter(pred).length;
-  res.json({
-    fecha, filas, sin_iniciar: faltan,
-    resumen: {
-      lineas: vivas.length, sin_iniciar: faltan.length,
-      sin_enviar: cuenta(f => f.estado === 'EN_DILIGENCIAMIENTO'), observadas: cuenta(f => f.estado === 'OBSERVADA'),
-      enviadas: cuenta(f => f.estado === 'ENVIADA'), aprobadas: cuenta(f => f.estado === 'APROBADA'),
-      rojas: cuenta(f => f.estado === 'ENVIADA' && f.semaforo === 'ROJA'), amarillas: cuenta(f => f.estado === 'ENVIADA' && f.semaforo === 'AMARILLA'),
-      limpias: cuenta(f => f.estado === 'ENVIADA' && f.semaforo === 'LIMPIA'),
-      aprobables: cuenta(f => f.estado === 'ENVIADA' && f.semaforo !== 'ROJA' && !f.bloqueantes.length),
-      gestionados: sum('gestionados'), recaudo: sum('recaudo'), pagamos: sum('pagamos'), neto: sum('neto'),
-    },
-    activas: (await q(`SELECT count(*) AS n FROM sedes WHERE liquidacion_activa AND active`)).rows[0].n,
-  });
+// ---------- Vistas por sede (la liquidación siempre se mira de una sede a la vez) ----------
+/** Sede de la consulta: la pedida (si tiene acceso) o la única que tiene. */
+function unaSede(req, res) {
+  let sid = id(req.query.sede_id);
+  if (!sid && req.allowed && req.allowed.length === 1) sid = req.allowed[0];
+  if (!sid) { res.status(400).json({ error: 'Elige una sede' }); return null; }
+  if (!canSede(req, sid)) { res.status(403).json({ error: 'No tienes acceso a esa sede' }); return null; }
+  return sid;
+}
+const rango = (req, dias = 29) => {
+  const to = T.isDate(req.query.to) ? req.query.to : T.today();
+  let from = T.isDate(req.query.from) ? req.query.from : T.addDays(to, -dias);
+  if (from > to) from = to;
+  if (T.addDays(from, 366) < to) from = T.addDays(to, -366);
+  return [from, to];
+};
+r.get('/hoja', async (req, res) => {
+  const sid = unaSede(req, res); if (!sid) return;
+  res.json(await R.hoja(sid, T.isDate(req.query.fecha) ? req.query.fecha : T.today()));
+});
+r.get('/historial', async (req, res) => {
+  const sid = unaSede(req, res); if (!sid) return;
+  res.json(await R.historial(sid, ...rango(req)));
+});
+r.get('/informe', async (req, res) => {
+  const sid = unaSede(req, res); if (!sid) return;
+  res.json({ ...(await R.informe(sid, ...rango(req))), sede: await R.sedeInfo(sid) });
+});
+r.get('/seguimiento', async (req, res) => {
+  const sid = unaSede(req, res); if (!sid) return;
+  res.json(await R.seguimiento(sid, ...rango(req)));
+});
+r.get('/seguimiento/:uid', async (req, res) => {
+  const sid = unaSede(req, res); if (!sid) return;
+  const out = await R.seguimiento(sid, ...rango(req, 59), id(req.params.uid));
+  if (!out.mensajeros.length) return res.status(404).json({ error: 'Mensajero no encontrado' });
+  res.json({ ...out.mensajeros[0], from: out.from, to: out.to, novedades: out.novedades });
+});
+
+// ---------- Excusas (novedades): por qué un mensajero no llenó un día ----------
+r.post('/novedades', async (req, res) => {
+  const b = req.body || {};
+  const uid = id(b.user_id), fecha = T.isDate(b.fecha) ? b.fecha : null;
+  const { rows: [u] } = await q(`SELECT id, sede_id FROM users WHERE id=$1 AND role='mensajero' AND deleted_at IS NULL`, [uid]);
+  if (!u || !canSede(req, u.sede_id)) return res.status(404).json({ error: 'Mensajero no encontrado' });
+  if (!fecha || fecha > T.addDays(T.today(), 60)) return res.status(400).json({ error: 'Fecha inválida' });
+  if (!R.NOVEDADES[b.tipo]) return res.status(400).json({ error: 'Elige el motivo' });
+  const { rows: [ya] } = await q(`SELECT 1 FROM liquidaciones WHERE user_id=$1 AND fecha=$2 AND estado<>'ANULADA' LIMIT 1`, [uid, fecha]);
+  if (ya) return res.status(409).json({ error: 'Ese día ya tiene liquidación. Anúlala primero si de verdad no trabajó.' });
+  const { rows: [nv] } = await q(`
+    INSERT INTO liq_novedades (user_id, sede_id, fecha, tipo, nota, created_by) VALUES ($1,$2,$3,$4,$5,$6)
+    ON CONFLICT (user_id, fecha) DO UPDATE SET tipo=$4, nota=$5, created_by=$6, created_at=now() RETURNING *`,
+    [uid, u.sede_id, fecha, b.tipo, s(b.nota, 300), req.user.id]);
+  audit(req.user.id, 'liq_novedad', { user_id: uid, fecha, tipo: b.tipo });
+  res.status(201).json(nv);
+});
+r.delete('/novedades/:nid', async (req, res) => {
+  const { rows: [nv] } = await q(`SELECT * FROM liq_novedades WHERE id=$1`, [id(req.params.nid)]);
+  if (!nv || !canSede(req, nv.sede_id)) return res.status(404).json({ error: 'Excusa no encontrada' });
+  await q(`DELETE FROM liq_novedades WHERE id=$1`, [nv.id]);
+  audit(req.user.id, 'liq_novedad_borrada', { user_id: nv.user_id, fecha: nv.fecha });
+  res.json({ ok: true });
+});
+
+// ---------- Campos que se llenan en cada sede ----------
+r.put('/sedes/:id/campos', async (req, res) => {
+  const sid = id(req.params.id);
+  if (!canSede(req, sid)) return res.status(403).json({ error: 'No tienes acceso a esa sede' });
+  const b = req.body || {}, c = {};
+  for (const k of Object.keys(S.CAMPOS_DEF)) if (k !== 'operadores') c[k] = b[k] !== false;
+  const { rows: ops } = await q(`SELECT id FROM liq_operadores WHERE active`);
+  c.operadores = Array.isArray(b.operadores) ? b.operadores.map(Number).filter(x => ops.some(o => o.id === x)) : null;
+  if (c.operadores && !c.operadores.length) return res.status(400).json({ error: 'Deja al menos un operador' });
+  if (c.operadores && c.operadores.length === ops.length) c.operadores = null;
+  await q(`UPDATE sedes SET liq_campos=$2, updated_at=now() WHERE id=$1`, [sid, JSON.stringify(c)]);
+  // Las liquidaciones abiertas de esa sede se recalculan con los campos nuevos
+  const { rows } = await q(`SELECT id FROM liquidaciones WHERE sede_id=$1 AND estado IN ('EN_DILIGENCIAMIENTO','ENVIADA','OBSERVADA')`, [sid]);
+  for (const x of rows) await S.recalcular(x.id);
+  audit(req.user.id, 'liq_campos', { sede_id: sid, campos: c });
+  res.json({ ok: true, campos: S.camposSede(c), recalculadas: rows.length });
 });
 
 r.post('/crear', async (req, res) => {
@@ -186,6 +224,7 @@ r.post('/crear', async (req, res) => {
   if (esquema && S.ESQUEMAS[esquema].llevaZona && !id(b.zona_id)) return res.status(400).json({ error: 'Elige la zona' });
   const { rows: [m] } = await q(`SELECT COALESCE(max(linea),0) AS n FROM liquidaciones WHERE user_id=$1 AND fecha=$2`, [uid, fecha]);
   try {
+    await q(`DELETE FROM liq_novedades WHERE user_id=$1 AND fecha=$2`, [uid, fecha]);
     const lid = await S.crear(uid, fecha, { linea: m.n + 1, esquema, zona_id: esquema ? id(b.zona_id) : undefined, createdBy: req.user.id });
     let l = await S.cargar(lid);
     if (l.esquema === 'NO_LABORO' && !S.tieneDatos(l)) l = await S.aprobar(lid, req.user.id);
@@ -215,7 +254,7 @@ r.get('/:id', async (req, res) => {
   const l = await S.recalcular(x.id);
   const { rows: hist } = await q(`SELECT a.action, a.detail, a.created_at, u.full_name FROM audit_log a LEFT JOIN users u ON u.id=a.user_id
     WHERE a.action LIKE 'liq_%' AND $1 IN (a.detail->>'id', a.detail->>'liquidacion_id') ORDER BY a.id DESC LIMIT 20`, [String(x.id)]);
-  res.json({ ...l, esquema_txt: S.ESQUEMAS[l.esquema].etiqueta, lleva_zona: S.ESQUEMAS[l.esquema].llevaZona, zonas: await S.zonasPara(l.sede_id), historial: hist,
+  res.json({ ...l, cambios: await S.cambios(x.id), esquema_txt: S.ESQUEMAS[l.esquema].etiqueta, lleva_zona: S.ESQUEMAS[l.esquema].llevaZona, zonas: await S.zonasPara(l.sede_id), historial: hist,
     settings: { empresa: (await getSettings()).empresa } });
 });
 
@@ -227,7 +266,7 @@ r.put('/:id/asignar', async (req, res) => {
       esquema: b.esquema, zona_id: b.zona_id === undefined ? undefined : id(b.zona_id),
       minimo: b.minimo === '' || b.minimo == null ? undefined : Number(b.minimo), minimo_motivo: b.minimo_motivo,
       otros_pagos: b.otros_pagos === '' || b.otros_pagos == null ? undefined : Number(b.otros_pagos), otros_motivo: b.otros_motivo,
-    }, req.user.id);
+    }, req.user.id, 'admin');
     audit(req.user.id, 'liq_asignacion', { id: x.id, esquema: l.esquema, zona: l.zona_nombre, minimo: l.paqueteo_minimo, otros: l.otros_pagos });
     res.json({ ok: true });
   } catch (e) { fail(res, e); }
@@ -263,17 +302,16 @@ async function abierta(req, res) {
 }
 r.put('/:id/lineas', async (req, res) => {
   const x = await abierta(req, res); if (!x) return;
-  await S.guardarLineas(x.id, (req.body || {}).lineas);
-  await S.recalcular(x.id, { conAlertas: x.estado !== 'EN_DILIGENCIAMIENTO' });
-  audit(req.user.id, 'liq_datos_editados', { id: x.id });
-  res.json({ ok: true });
+  await S.guardarLineas(x.id, (req.body || {}).lineas, { userId: req.user.id, origen: 'admin' });
+  const l = await S.recalcular(x.id, { conAlertas: x.estado !== 'EN_DILIGENCIAMIENTO' });
+  res.json({ ok: true, resultado: l.resultado, semaforo: l.semaforo, alertas: l.alertas, bloqueantes: l.bloqueantes, estado: l.estado });
 });
 r.post('/:id/transferencias', async (req, res) => {
   const x = await abierta(req, res); if (!x) return;
   const b = req.body || {};
   const [foto] = await ownPhotos(req.user.id, [b.foto_id]);
   try {
-    const monto = await S.addTransferencia(x.id, b, foto);
+    const monto = await S.addTransferencia(x.id, b, foto, { userId: req.user.id, origen: 'admin' });
     audit(req.user.id, 'liq_transferencia', { id: x.id, monto, por_admin: true });
   } catch (e) { return fail(res, e); }
   await S.recalcular(x.id, { conAlertas: x.estado !== 'EN_DILIGENCIAMIENTO' });
@@ -283,14 +321,14 @@ r.post('/:id/veredas', async (req, res) => {
   const x = await abierta(req, res); if (!x) return;
   const b = req.body || {};
   const [foto] = await ownPhotos(req.user.id, [b.foto_id]);
-  try { await S.addVereda(x.id, b, foto); } catch (e) { return fail(res, e); }
+  try { await S.addVereda(x.id, b, foto, { userId: req.user.id, origen: 'admin' }); } catch (e) { return fail(res, e); }
   await S.recalcular(x.id, { conAlertas: x.estado !== 'EN_DILIGENCIAMIENTO' });
   res.status(201).json({ ok: true });
 });
-for (const [path, table] of [['transferencias', 'liq_transferencias'], ['veredas', 'liq_veredas']]) {
+for (const path of ['transferencias', 'veredas']) {
   r.delete(`/:id/${path}/:sub`, async (req, res) => {
     const x = await abierta(req, res); if (!x) return;
-    await q(`DELETE FROM ${table} WHERE id=$1 AND liquidacion_id=$2`, [id(req.params.sub), x.id]);
+    await S.borrarItem(x.id, path, id(req.params.sub), { userId: req.user.id, origen: 'admin' });
     await S.recalcular(x.id, { conAlertas: x.estado !== 'EN_DILIGENCIAMIENTO' });
     audit(req.user.id, 'liq_datos_editados', { id: x.id, borrado: path });
     res.json({ ok: true });
@@ -305,6 +343,7 @@ r.put('/transferencias/:tid', async (req, res) => {
   const v = ['PENDIENTE', 'VERIFICADA', 'RECHAZADA'].includes(b.verificacion) ? b.verificacion : 'PENDIENTE';
   if (v === 'RECHAZADA' && !s(b.nota)) return res.status(400).json({ error: 'Escribe por qué la rechazas' });
   await q(`UPDATE liq_transferencias SET verificacion=$2, nota=$3 WHERE id=$1`, [t.id, v, v === 'RECHAZADA' ? s(b.nota, 300) : null]);
+  await S.logCambio(t.lid, { campo: 'verificación', antes: null, despues: `Transferencia ${v.toLowerCase()}${v === 'RECHAZADA' ? ': ' + s(b.nota, 300) : ''}`, userId: req.user.id, origen: 'admin' });
   await S.recalcular(t.lid);
   audit(req.user.id, 'liq_verificacion', { id: t.lid, transferencia: t.id, verificacion: v });
   res.json({ ok: true });

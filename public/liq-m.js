@@ -19,10 +19,11 @@
   function calcular() {
     var t = L.tarifas || {}, gest = 0, rec = 0, ver = 0;
     L.operadores.forEach(function (o) {
-      var tr = 0; o.transferencias.forEach(function (x) { tr += x.monto; });
-      gest += o.planilla.total - o.planilla.dobles - o.planilla.dejados;
-      if (o.maneja_recaudo) rec += o.recaudo.domicilios + o.recaudo.cuotas - tr;
-      ver += o.veredas.length;
+      var c = o.campos || {}, tr = 0;
+      if (c.transferencias) o.transferencias.forEach(function (x) { tr += x.monto; });
+      gest += o.planilla.total - (c.dobles ? o.planilla.dobles : 0) - (c.dejados ? o.planilla.dejados : 0);
+      rec += (c.domicilios ? o.recaudo.domicilios : 0) + (c.cuotas ? o.recaudo.cuotas : 0) - tr;
+      if (c.veredas) ver += o.veredas.length;
     });
     var extras = Math.max(0, gest - L.paqueteo_minimo), pag = 0, tarifa = 0;
     if (L.esquema === 'RUTA_ESTANDAR') { pag = extras; tarifa = t.extraEstandar; }
@@ -86,43 +87,47 @@
       (L.lleva_zona ? (L.zona_nombre ? ' · ' + esc(L.zona_nombre) : '') : '') + '</div>' +
       '<span class="pill ' + pillEstado() + '">' + esc(ESTADO[L.estado]) + '</span></div>' +
       (L.lleva_zona && L.zona_id ? '<p class="small muted" style="margin:6px 0 0">Mínimo del día: <b>' + L.paqueteo_minimo + ' paquetes</b>. Desde el paquete ' + (L.paqueteo_minimo + 1) + ' te pagamos extra.</p>' : '') +
-      (L.lleva_zona && !L.zona_id ? zonaPicker() : '') + '</div>';
+      (L.lleva_zona && !L.zona_id ? (L.zona_mensajero ? zonaPicker() : '<p class="small" style="color:var(--warn);margin:8px 0 0">El liquidador te asignará la zona. Puedes ir llenando lo demás.</p>') : '') + '</div>';
 
     if (L.esquema === 'NO_LABORO') {
       h += '<div class="card done"><div class="ico">🛌</div><h2>Hoy estás marcado como “no laboró”</h2><p class="muted">No tienes que registrar nada. Si sí trabajaste, avísale al liquidador.</p></div>';
       root.innerHTML = h; bindCommon(); return;
     }
-    if (L.lleva_zona && !L.zona_id) { root.innerHTML = h; bindCommon(); return; }
+    if (L.lleva_zona && !L.zona_id && L.zona_mensajero) { root.innerHTML = h; bindCommon(); return; }
 
-    var recOps = L.operadores.filter(function (o) { return o.maneja_recaudo; });
-    var verOps = L.operadores.filter(function (o) { return o.maneja_veredas; });
+    var cp = function (o, k) { return !!(o.campos && o.campos[k]); };
+    var recOps = L.operadores.filter(function (o) { return cp(o, 'domicilios') || cp(o, 'cuotas'); });
+    var trOps = L.operadores.filter(function (o) { return cp(o, 'transferencias'); });
+    var verOps = L.operadores.filter(function (o) { return cp(o, 'veredas'); });
     var n = 1;
     // 1. Paquetes
     h += '<div class="card"><h2><span class="n">' + (n++) + '</span> 📦 Paquetes de la planilla</h2>' +
       L.operadores.map(function (o) {
-        var g = o.planilla.total - o.planilla.dobles - o.planilla.dejados;
+        var g = o.planilla.total - (cp(o, 'dobles') ? o.planilla.dobles : 0) - (cp(o, 'dejados') ? o.planilla.dejados : 0);
+        var mini = [['devoluciones', 'Devueltos'], ['dobles', 'Dobles'], ['dejados', 'En oficina']].filter(function (x) { return cp(o, x[0]); });
         return '<div class="lqop"><div class="lqopn">' + esc(o.nombre) + '<span class="lqg" id="g_' + o.id + '">' + (o.planilla.total ? g + ' gestionados' : '') + '</span></div>' +
           '<label class="f"><span>Total de paquetes en la planilla</span>' + numIn('total', o, o.planilla.total, ed, true) + '</label>' +
-          (o.maneja_desglose ? '<div class="row3 lqmini">' +
-            '<label class="f"><span>Devueltos</span>' + numIn('devoluciones', o, o.planilla.devoluciones, ed) + '</label>' +
-            '<label class="f"><span>Dobles</span>' + numIn('dobles', o, o.planilla.dobles, ed) + '</label>' +
-            '<label class="f"><span>En oficina</span>' + numIn('dejados', o, o.planilla.dejados, ed) + '</label></div>' : '') +
+          (mini.length ? '<div class="row3 lqmini" style="grid-template-columns:repeat(' + mini.length + ',1fr)">' + mini.map(function (x) {
+            return '<label class="f"><span>' + x[1] + '</span>' + numIn(x[0], o, o.planilla[x[0]], ed) + '</label>';
+          }).join('') + '</div>' : '') +
           '</div>';
       }).join('') + '</div>';
     // 2. Dinero
     if (recOps.length) {
       h += '<div class="card"><h2><span class="n">' + (n++) + '</span> 💵 Dinero que cobraste</h2>' +
-        '<p class="small muted" style="margin:-4px 0 10px">Escribe <b>todo</b> lo que cobraste, también lo que te pagaron por transferencia.</p>' +
+        (trOps.length ? '<p class="small muted" style="margin:-4px 0 10px">Escribe <b>todo</b> lo que cobraste, también lo que te pagaron por transferencia.</p>' : '') +
         recOps.map(function (o) {
-          return '<div class="lqop"><div class="lqopn">' + esc(o.nombre) + '</div><div class="row2">' +
-            '<label class="f"><span>Cobrado en domicilios</span>' + moneyIn('domicilios', o, o.recaudo.domicilios, ed) + '</label>' +
-            '<label class="f"><span>Cuotas moderadoras</span>' + moneyIn('cuotas', o, o.recaudo.cuotas, ed) + '</label></div></div>';
+          return '<div class="lqop"><div class="lqopn">' + esc(o.nombre) + '</div><div class="row2"' + (cp(o, 'domicilios') && cp(o, 'cuotas') ? '' : ' style="grid-template-columns:1fr"') + '>' +
+            (cp(o, 'domicilios') ? '<label class="f"><span>Cobrado en domicilios</span>' + moneyIn('domicilios', o, o.recaudo.domicilios, ed) + '</label>' : '') +
+            (cp(o, 'cuotas') ? '<label class="f"><span>Cuotas moderadoras</span>' + moneyIn('cuotas', o, o.recaudo.cuotas, ed) + '</label>' : '') + '</div></div>';
         }).join('') + '</div>';
+    }
+    if (trOps.length) {
       // 3. Transferencias
       var trs = [];
-      recOps.forEach(function (o) { o.transferencias.forEach(function (t) { trs.push({ o: o, t: t }); }); });
+      trOps.forEach(function (o) { o.transferencias.forEach(function (t) { trs.push({ o: o, t: t }); }); });
       h += '<div class="card"><h2><span class="n">' + (n++) + '</span> 📲 Transferencias recibidas</h2>' +
-        (trs.length ? '<div class="lqlist">' + trs.map(function (x) { return trItem(x.o, x.t, ed, recOps.length > 1); }).join('') + '</div>' : '<p class="muted small" style="margin:0 0 10px">Si nadie te pagó por transferencia, no tienes que hacer nada aquí.</p>') +
+        (trs.length ? '<div class="lqlist">' + trs.map(function (x) { return trItem(x.o, x.t, ed, trOps.length > 1); }).join('') + '</div>' : '<p class="muted small" style="margin:0 0 10px">Si nadie te pagó por transferencia, no tienes que hacer nada aquí.</p>') +
         (ed ? '<button type="button" class="btn sec block" id="lqAddTr">＋ Agregar transferencia</button>' : '') + '</div>';
     }
     // 4. Veredas
@@ -180,7 +185,7 @@
   function paintSummary() {
     var r = calcular(), el = $('lqRes'); if (!el) return;
     var deRuta = L.esquema === 'RUTA_ESTANDAR' || L.esquema === 'PRIORITARIO';
-    var hayRec = L.operadores.some(function (o) { return o.maneja_recaudo; });
+    var hayRec = L.operadores.some(function (o) { return o.campos && (o.campos.domicilios || o.campos.cuotas); });
     var rows = '<tr><td>Paquetes gestionados</td><td>' + r.gest + '</td></tr>' +
       (deRuta ? '<tr><td>Mínimo de tu zona</td><td>' + L.paqueteo_minimo + '</td></tr>' +
         '<tr><td>Extras: ' + r.extras + ' × ' + pesos(r.tarifa) + '</td><td>' + pesos(r.pagoPaq) + '</td></tr>'
@@ -320,7 +325,7 @@
   function nowHHMM() { var d = new Date(); return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2); }
 
   function addTransfer() {
-    var ops = L.operadores.filter(function (o) { return o.maneja_recaudo; }), ph = {};
+    var ops = L.operadores.filter(function (o) { return o.campos && o.campos.transferencias; }), ph = {};
     var body = opChips(ops, 'op') +
       '<label class="f"><span>Valor de la transferencia</span><div class="lqmoney"><i>$</i><input type="text" inputmode="numeric" id="tMonto" placeholder="0"></div></label>' +
       '<div class="f"><span class="lql">¿Por dónde llegó?</span><div class="lqchips">' + CANALES.map(function (c, i) {
@@ -329,12 +334,12 @@
       '<label class="f"><span>Número de referencia o aprobación</span><input type="text" id="tRef" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="60" placeholder="Ej: M1234567"></label>' +
       '<div class="row2"><label class="f"><span>Hora</span><input type="time" id="tHora" value="' + nowHHMM() + '"></label>' +
       '<label class="f"><span>Quién pagó (opcional)</span><input type="text" id="tTit" maxlength="80"></label></div>' +
-      photoBox('tFoto', 'Foto o pantallazo del comprobante');
+      photoBox('tFoto', L.foto_obligatoria ? 'Foto o pantallazo del comprobante' : 'Foto del comprobante (opcional)');
     sheet('Agregar transferencia', body, 'Guardar', function (ov, fail) {
       var monto = num(ov.querySelector('#tMonto').value), ref = ov.querySelector('#tRef').value.trim();
       if (!monto) return fail('Escribe el valor');
       if (!ref) return fail('Escribe el número de referencia');
-      if (!ph.blob) { fail('Toma la foto del comprobante'); ov.querySelector('#tFoto').classList.add('miss'); return; }
+      if (!ph.blob && L.foto_obligatoria) { fail('Toma la foto del comprobante'); ov.querySelector('#tFoto').classList.add('miss'); return; }
       return flush().then(function () { return uploadPhoto(ph, 'comprobante'); }).then(function (fid) {
         return api('POST', '/api/liq/' + L.id + '/transferencias', {
           operador_id: Number(radio(ov, 'op')), monto: monto, canal: radio(ov, 'canal'), referencia: ref,
@@ -350,7 +355,7 @@
   }
 
   function addVereda() {
-    var ops = L.operadores.filter(function (o) { return o.maneja_veredas; }), ph = {};
+    var ops = L.operadores.filter(function (o) { return o.campos && o.campos.veredas; }), ph = {};
     var body = opChips(ops, 'op') +
       '<label class="f"><span>Municipio o vereda</span><input type="text" id="vMun" maxlength="80"></label>' +
       '<label class="f"><span>Dirección (opcional)</span><input type="text" id="vDir" maxlength="120"></label>' +
@@ -371,7 +376,7 @@
   function enviar() {
     var r = calcular(), b = $('lqSend');
     if (!r.gest && !L.operadores.some(function (o) { return o.transferencias.length || o.recaudo.domicilios; })) { toast('Escribe primero los paquetes de tu planilla'); return; }
-    var hayRec = L.operadores.some(function (o) { return o.maneja_recaudo; });
+    var hayRec = L.operadores.some(function (o) { return o.campos && (o.campos.domicilios || o.campos.cuotas); });
     uiDialog({
       tone: 'info', icon: '🧾', title: '¿Enviar tu liquidación?',
       message: r.gest + ' paquetes gestionados · te pagamos ' + pesos(r.total) + (hayRec ? '\n' + (r.neto >= 0 ? 'Debes entregar ' + pesos(r.neto) + ' en efectivo.' : 'La empresa te debe ' + pesos(-r.neto) + '.') : '') + '\n\nDespués de enviarla no la puedes cambiar.',

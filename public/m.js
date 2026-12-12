@@ -407,7 +407,7 @@
       if (!liqLoaded) {
         liqLoaded = true;
         $('liq').innerHTML = '<div class="card"><p class="muted">Cargando liquidación…</p></div>';
-        var sc = document.createElement('script'); sc.src = '/liq-m.js?v=8';
+        var sc = document.createElement('script'); sc.src = '/liq-m.js?v=9';
         sc.onerror = function () { liqLoaded = false; $('liq').innerHTML = '<div class="banner b-bad">No se pudo cargar. Revisa tu conexión.</div>'; };
         document.body.appendChild(sc);
       } else if (window.LIQ_M) window.LIQ_M.show();

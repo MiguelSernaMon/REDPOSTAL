@@ -4,9 +4,10 @@
   const $ = id => document.getElementById(id);
   const main = $('main');
   let META = null, TAB = 'resumen', refreshTimer = null, SEDE = '';
-  const TABS = ['resumen', 'alertas', 'inspecciones', 'hallazgos', 'liquidacion', 'mensajeros', 'motos', 'sedes', 'admins', 'ajustes'];
+  const LIQ_TABS = ['liq-hoja', 'liq-historial', 'liq-informe', 'liq-seguimiento', 'liq-config'];
+  const TABS = ['resumen', 'alertas', 'inspecciones', 'hallazgos', ...LIQ_TABS, 'mensajeros', 'motos', 'sedes', 'admins', 'ajustes'];
   // Las consultas de datos llevan la sede elegida en el selector
-  const SIN_SEDE = /\/api\/admin\/(meta|sedes|admins|ajustes)/;
+  const SIN_SEDE = /\/api\/admin\/(meta|sedes|admins|ajustes|liq)/;
   const withSede = url => (!SEDE || SIN_SEDE.test(url) ? url : url + (url.includes('?') ? '&' : '?') + 'sede_id=' + SEDE);
   const sedeName = id => (META.sedes.find(x => String(x.id) === String(id)) || {}).nombre || '';
   const multiSede = () => !SEDE && META.sedes.length > 1;
@@ -122,30 +123,51 @@
   }
 
   // ---------- navegación ----------
-  $('tabs').addEventListener('click', e => {
+  ['tabs', 'tabsLiq'].forEach(nav => $(nav).addEventListener('click', e => {
     const b = e.target.closest('button[data-t]'); if (!b) return;
     go(b.dataset.t);
+  }));
+  // Interruptor de módulo: Inspección / Liquidación son dos mundos aparte, cada uno con su menú
+  const LAST = { insp: 'resumen', liq: 'liq-hoja' };
+  try { LAST.liq = LIQ_TABS.includes(localStorage.getItem('liq_tab')) ? localStorage.getItem('liq_tab') : 'liq-hoja'; } catch (e) { }
+  $('modsw').addEventListener('click', e => {
+    const b = e.target.closest('button[data-mod]'); if (!b) return;
+    go(LAST[b.dataset.mod]);
   });
+  function setModule(mod) {
+    document.body.classList.toggle('mod-liq', mod === 'liq');
+    $('modsw').querySelectorAll('button').forEach(b => { const on = b.dataset.mod === mod; b.classList.toggle('on', on); b.setAttribute('aria-selected', on); });
+    $('tabs').classList.toggle('hidden', mod === 'liq'); $('tabsLiq').classList.toggle('hidden', mod !== 'liq');
+    $('appTitle').textContent = mod === 'liq' ? 'Liquidación diaria' : 'Inspección Preoperacional';
+    const list = META ? META.sedes.filter(x => x.active) : [];
+    $('sedeSel').classList.toggle('hidden', mod === 'liq' || (list.length < 2 && !(META && META.usuario.super_admin)));
+    document.title = (mod === 'liq' ? 'Liquidación' : 'Inspección') + ' · Administración';
+  }
   function go(t) {
-    TAB = t; location.hash = t;
-    document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
+    const mod = t.startsWith('liq-') ? 'liq' : 'insp';
+    TAB = t; location.hash = t; LAST[mod] = t;
+    if (mod === 'liq') { try { localStorage.setItem('liq_tab', t); } catch (e) { } }
+    setModule(mod);
+    document.querySelectorAll('#tabs button, #tabsLiq button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
     clearInterval(refreshTimer);
+    main.classList.toggle('wide', mod === 'liq');
     main.innerHTML = '<p class="muted">Cargando…</p>';
-    ({ resumen, alertas, inspecciones, hallazgos, liquidacion, mensajeros, motos, sedes, admins, ajustes })[t]().catch(err => { main.innerHTML = `<div class="banner b-bad">${esc(err.message)}</div>`; });
+    const fn = mod === 'liq' ? () => liquidacion(t.slice(4)) : ({ resumen, alertas, inspecciones, hallazgos, mensajeros, motos, sedes, admins, ajustes })[t];
+    fn().catch(err => { main.innerHTML = `<div class="banner b-bad">${esc(err.message)}</div>`; });
   }
   // ---------- Liquidación: módulo aparte, se carga al abrir la pestaña ----------
   let liqScript = null;
-  function liquidacion() {
+  function liquidacion(view) {
     if (!liqScript) liqScript = new Promise((res, rej) => {
-      const sc = document.createElement('script'); sc.src = '/liq-admin.js?v=8';
+      const sc = document.createElement('script'); sc.src = '/liq-admin.js?v=9';
       sc.onload = res; sc.onerror = () => { liqScript = null; rej(new Error('No se pudo cargar el módulo de liquidación')); };
       document.body.appendChild(sc);
     });
-    return liqScript.then(() => window.LIQ_ADMIN.render());
+    return liqScript.then(() => window.LIQ_ADMIN.render(view));
   }
   window.ADM = {
     api, esc, h12, fF, addDays, qs, toast, modal, closeModal, ask, formData, avatar, thumbUrl, fotoUrl, thumbs, printDoc, sedeName, multiSede, uploadPhoto,
-    main: () => main, meta: () => META, sede: () => SEDE, tab: () => TAB,
+    main: () => main, meta: () => META, sede: () => SEDE, tab: () => TAB, go: t => go(t), compressImg,
     setTimer: (fn, ms) => { clearInterval(refreshTimer); refreshTimer = setInterval(fn, ms); },
   };
   $('outBtn').onclick = async () => { await api('POST', '/api/logout', {}); location.replace('/login'); };

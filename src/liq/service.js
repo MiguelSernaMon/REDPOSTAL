@@ -22,6 +22,34 @@ async function tarifasPara(fecha, client = { query: q }) {
   return t;
 }
 
+/** Campos que llena cada sede (configurables). null en la base = todos. */
+const CAMPOS_DEF = { operadores: null, devoluciones: true, dobles: true, dejados: true, domicilios: true, cuotas: true, transferencias: true, veredas: true, foto_comprobante: true, zona_mensajero: true };
+const CAMPOS_TXT = { total: 'Planilla', devoluciones: 'Devueltos', dobles: 'Dobles', dejados: 'En oficina', domicilios: 'Domicilios', cuotas: 'Cuotas', transferencias: 'Transferencias', veredas: 'Veredas' };
+function camposSede(raw) {
+  const c = { ...CAMPOS_DEF, ...(raw || {}) };
+  if (!Array.isArray(c.operadores)) c.operadores = null;
+  return c;
+}
+async function camposDe(sedeId) {
+  if (!sedeId) return camposSede(null);
+  const { rows: [x] } = await q(`SELECT liq_campos FROM sedes WHERE id=$1`, [sedeId]);
+  return camposSede(x && x.liq_campos);
+}
+/** Qué campos aplica a un operador en una sede: lo que el operador maneja y la sede pide. */
+function opCampos(o, c) {
+  return {
+    total: true,
+    devoluciones: o.maneja_desglose && c.devoluciones, dobles: o.maneja_desglose && c.dobles, dejados: o.maneja_desglose && c.dejados,
+    domicilios: o.maneja_recaudo && c.domicilios, cuotas: o.maneja_recaudo && c.cuotas, transferencias: o.maneja_recaudo && c.transferencias,
+    veredas: o.maneja_veredas && c.veredas,
+  };
+}
+/** Operadores que usa una sede. */
+async function operadoresSede(campos) {
+  const ops = await operadoresActivos();
+  return campos.operadores ? ops.filter(o => campos.operadores.includes(o.id)) : ops;
+}
+
 async function operadoresActivos() {
   const { rows } = await q(`SELECT * FROM liq_operadores WHERE active ORDER BY orden, id`);
   return rows;
@@ -40,8 +68,9 @@ async function cargar(id) {
     FROM liquidaciones l JOIN users u ON u.id=l.user_id LEFT JOIN sedes s ON s.id=l.sede_id LEFT JOIN users ap ON ap.id=l.aprobada_por
     WHERE l.id=$1`, [id]);
   if (!l) return null;
+  l.campos = await camposDe(l.sede_id);
   const [ops, { rows: lineas }, { rows: trans }, { rows: ver }] = await Promise.all([
-    operadoresActivos(),
+    operadoresSede(l.campos),
     q(`SELECT * FROM liq_lineas WHERE liquidacion_id=$1`, [id]),
     q(`SELECT t.*, f.sha256 FROM liq_transferencias t LEFT JOIN fotos f ON f.id=t.foto_id WHERE t.liquidacion_id=$1 ORDER BY t.id`, [id]),
     q(`SELECT * FROM liq_veredas WHERE liquidacion_id=$1 ORDER BY id`, [id]),
@@ -49,14 +78,20 @@ async function cargar(id) {
   // Operadores: los activos más cualquiera que ya tenga datos en esta liquidación
   const usados = new Set([...lineas.map(x => x.operador_id), ...trans.map(x => x.operador_id), ...ver.map(x => x.operador_id)]);
   let lista = ops;
-  if ([...usados].some(oid => !ops.some(o => o.id === oid))) {
-    const { rows } = await q(`SELECT * FROM liq_operadores WHERE id = ANY($1::int[]) OR active ORDER BY orden, id`, [[...usados]]);
+  const conDatos = [...usados].filter(oid => {
+    const ln = lineas.find(x => x.operador_id === oid);
+    return (ln && (ln.total_planilla || ln.efectivo_domicilios || ln.efectivo_cuotas)) || trans.some(t => t.operador_id === oid) || ver.some(v => v.operador_id === oid);
+  });
+  if (conDatos.some(oid => !ops.some(o => o.id === oid))) {
+    const { rows } = await q(`SELECT * FROM liq_operadores WHERE id = ANY($1::int[]) ORDER BY orden, id`, [[...new Set([...ops.map(o => o.id), ...conDatos])]]);
     lista = rows;
   }
   l.operadores = lista.map(o => {
     const ln = lineas.find(x => x.operador_id === o.id) || {};
+    const c = opCampos(o, l.campos);
     return {
-      id: o.id, codigo: o.codigo, nombre: o.nombre, maneja_recaudo: o.maneja_recaudo, maneja_desglose: o.maneja_desglose, maneja_veredas: o.maneja_veredas,
+      id: o.id, codigo: o.codigo, nombre: o.nombre, campos: c,
+      maneja_recaudo: c.domicilios || c.cuotas || c.transferencias, maneja_desglose: c.devoluciones || c.dobles || c.dejados, maneja_veredas: c.veredas,
       planilla: { total: ln.total_planilla || 0, devoluciones: ln.devoluciones || 0, dobles: ln.dobles || 0, dejados: ln.dejados_oficina || 0 },
       recaudo: { domicilios: ln.efectivo_domicilios || 0, cuotas: ln.efectivo_cuotas || 0 },
       transferencias: trans.filter(t => t.operador_id === o.id),
@@ -73,15 +108,19 @@ function entradaMotor(l, tarifas) {
     paqueteoMinimo: l.paqueteo_minimo,
     tarifas,
     otrosPagos: l.otros_pagos || 0,
-    lineas: l.operadores.map(o => ({
-      operadorId: o.codigo,
-      totalPlanilla: o.planilla.total, devoluciones: o.planilla.devoluciones, dobles: o.planilla.dobles, dejadosOficina: o.planilla.dejados,
-      efectivoDomicilios: o.maneja_recaudo ? o.recaudo.domicilios : 0,
-      efectivoCuotasModeradoras: o.maneja_recaudo ? o.recaudo.cuotas : 0,
-      transferencias: o.transferencias.reduce((a, t) => a + t.monto, 0),
-      cantidadTransferencias: o.transferencias.length,
-      veredas: o.veredas.length,
-    })),
+    lineas: l.operadores.map(o => {
+      const c = o.campos;
+      return {
+        operadorId: o.codigo,
+        totalPlanilla: o.planilla.total, devoluciones: c.devoluciones ? o.planilla.devoluciones : 0,
+        dobles: c.dobles ? o.planilla.dobles : 0, dejadosOficina: c.dejados ? o.planilla.dejados : 0,
+        efectivoDomicilios: c.domicilios ? o.recaudo.domicilios : 0,
+        efectivoCuotasModeradoras: c.cuotas ? o.recaudo.cuotas : 0,
+        transferencias: c.transferencias ? o.transferencias.reduce((a, t) => a + t.monto, 0) : 0,
+        cantidadTransferencias: c.transferencias ? o.transferencias.length : 0,
+        veredas: c.veredas ? o.veredas.length : 0,
+      };
+    }),
   };
 }
 
@@ -92,6 +131,7 @@ function bloqueantes(l) {
   const nums = o => [o.planilla.total, o.planilla.devoluciones, o.planilla.dobles, o.planilla.dejados, o.recaudo.domicilios, o.recaudo.cuotas,
     ...o.transferencias.map(t => t.monto), o.veredas.length];
   if (l.operadores.some(o => nums(o).some(n => n < 0))) add('B-07', 'Ningún valor puede ser negativo.');
+  if (ESQUEMAS[l.esquema] && ESQUEMAS[l.esquema].llevaZona && !l.zona_id) add('B-09', 'Falta la zona del día. Si no la puedes elegir, avísale al liquidador.');
   if (l.esquema === 'NO_LABORO' && l.operadores.some(o => nums(o).some(n => n !== 0)))
     add('B-05', "Hoy estás marcado como 'no laboró': no puedes registrar paquetes ni dinero.");
   for (const o of l.operadores) {
@@ -101,7 +141,7 @@ function bloqueantes(l) {
     if (o.veredas.length > gest) add('B-06', `En ${o.nombre}: registraste más veredas que paquetes gestionados.`);
     if (o.transferencias.some(t => t.monto <= 0 || !String(t.referencia || '').trim())) add('B-03', 'Hay una transferencia sin monto o sin número de referencia.');
     const sinFoto = o.transferencias.find(t => !t.foto_id);
-    if (sinFoto) add('B-01', `La transferencia de ${pesos(sinFoto.monto)} no tiene foto del comprobante.`);
+    if (sinFoto && l.campos.foto_comprobante) add('B-01', `La transferencia de ${pesos(sinFoto.monto)} no tiene foto del comprobante.`);
     const rech = o.transferencias.find(t => t.verificacion === 'RECHAZADA');
     if (rech) add('B-08', `El liquidador rechazó la transferencia de ${pesos(rech.monto)}${rech.nota ? ': ' + rech.nota : ''}. Bórrala y regístrala bien.`);
   }
@@ -229,12 +269,13 @@ async function crear(userId, fecha, { linea = 1, esquema, zona_id, createdBy } =
     ON CONFLICT (user_id, fecha, linea) DO NOTHING RETURNING id`,
     [userId, u.sede_id, fecha, linea, esquema, zona_id, zonaNombre, minimo, createdBy || userId, 'EN_DILIGENCIAMIENTO']);
   if (!l) { const { rows: [ex] } = await q(`SELECT id FROM liquidaciones WHERE user_id=$1 AND fecha=$2 AND linea=$3`, [userId, fecha, linea]); return ex.id; }
+  await logCambio(l.id, { campo: 'estado', antes: null, despues: 'Creada', userId: createdBy || userId, origen: createdBy && createdBy !== userId ? 'admin' : 'mensajero' });
   await recalcular(l.id);
   return l.id;
 }
 
 /** Cambia zona/esquema/mínimo especial/otros pagos (liquidador). Recalcula. */
-async function asignar(id, { esquema, zona_id, minimo, minimo_motivo, otros_pagos, otros_motivo }, userId) {
+async function asignar(id, { esquema, zona_id, minimo, minimo_motivo, otros_pagos, otros_motivo }, userId, origen) {
   const cur = await cargar(id);
   if (!cur) throw Object.assign(new Error('Liquidación no encontrada'), { status: 404 });
   if (cur.estado === 'APROBADA' || cur.estado === 'ANULADA') throw Object.assign(new Error('Ya está aprobada o anulada: no se puede cambiar'), { status: 409, expose: true });
@@ -256,6 +297,11 @@ async function asignar(id, { esquema, zona_id, minimo, minimo_motivo, otros_pago
   if (otros && !(otros_motivo || cur.otros_motivo)) throw Object.assign(new Error('Escribe el motivo del pago adicional'), { status: 400, expose: true });
   await q(`UPDATE liquidaciones SET esquema=$2, zona_id=$3, zona_nombre=$4, paqueteo_minimo=$5, minimo_motivo=$6, otros_pagos=$7, otros_motivo=$8, updated_at=now() WHERE id=$1`,
     [id, esquema, zona_id, zonaNombre, min, motivo, otros, otros ? String(otros_motivo || cur.otros_motivo).slice(0, 200) : null]);
+  const quien = { userId, origen: origen || 'admin' };
+  if (cur.esquema !== esquema) await logCambio(id, { campo: 'jornada', antes: ESQUEMAS[cur.esquema].etiqueta, despues: ESQUEMAS[esquema].etiqueta, ...quien });
+  if ((cur.zona_nombre || '') !== (zonaNombre || '')) await logCambio(id, { campo: 'zona', antes: cur.zona_nombre, despues: zonaNombre, ...quien });
+  if (cur.paqueteo_minimo !== min) await logCambio(id, { campo: 'mínimo', antes: cur.paqueteo_minimo, despues: min, ...quien });
+  if ((cur.otros_pagos || 0) !== otros) await logCambio(id, { campo: 'otros pagos', antes: cur.otros_pagos, despues: otros, ...quien });
   const l = await recalcular(id, { conAlertas: cur.estado !== 'EN_DILIGENCIAMIENTO' });
   // "No laboró" sin datos: se aprueba sola en ceros
   if (l.esquema === 'NO_LABORO' && !tieneDatos(l)) return aprobar(id, userId);
@@ -264,23 +310,64 @@ async function asignar(id, { esquema, zona_id, minimo, minimo_motivo, otros_pago
 
 const clampInt = (v, max = 2e9) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.min(Math.max(n, 0), max) : 0; };
 
-/** Guarda los números que digita el mensajero (planilla y efectivo) por operador. */
-async function guardarLineas(id, lineas) {
+const COL = { total: 'total_planilla', devoluciones: 'devoluciones', dobles: 'dobles', dejados: 'dejados_oficina', domicilios: 'efectivo_domicilios', cuotas: 'efectivo_cuotas' };
+const MAXV = { total: 5000, devoluciones: 5000, dobles: 5000, dejados: 5000, domicilios: 500e6, cuotas: 500e6 };
+
+/**
+ * Registra un cambio en el historial campo por campo. Si la misma persona cambia el mismo campo
+ * varias veces en menos de 3 minutos (autoguardado mientras escribe), se actualiza el último registro.
+ */
+async function logCambio(liqId, { operadorId = null, campo, antes, despues, userId, origen }) {
+  if (String(antes ?? '') === String(despues ?? '')) return;
+  const { rowCount } = await q(`
+    UPDATE liq_cambios SET despues=$5, updated_at=now() WHERE id = (
+      SELECT id FROM liq_cambios WHERE liquidacion_id=$1 AND operador_id IS NOT DISTINCT FROM $2 AND campo=$3 AND user_id IS NOT DISTINCT FROM $4
+        AND updated_at > now() - interval '3 minutes' ORDER BY id DESC LIMIT 1)`,
+    [liqId, operadorId, campo, userId || null, despues == null ? null : String(despues)]);
+  if (!rowCount) {
+    await q(`INSERT INTO liq_cambios (liquidacion_id, operador_id, campo, antes, despues, user_id, origen) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+      [liqId, operadorId, campo, antes == null ? null : String(antes), despues == null ? null : String(despues), userId || null, origen || 'sistema']);
+  }
+}
+
+/**
+ * Guarda planilla y efectivo por operador. Acepta filas parciales (solo los campos enviados cambian),
+ * respeta los campos de la sede y deja cada cambio en el historial.
+ */
+async function guardarLineas(id, lineas, { userId, origen } = {}) {
+  const { rows: [l] } = await q(`SELECT sede_id FROM liquidaciones WHERE id=$1`, [id]);
+  const campos = await camposDe(l && l.sede_id);
   const ops = await operadoresActivos();
+  const { rows: actuales } = await q(`SELECT * FROM liq_lineas WHERE liquidacion_id=$1`, [id]);
   for (const x of Array.isArray(lineas) ? lineas : []) {
     const o = ops.find(op => op.id === Number(x.operador_id));
     if (!o) continue;
-    const total = clampInt(x.total, 5000);
-    const vals = o.maneja_desglose
-      ? [total, clampInt(x.devoluciones, 5000), clampInt(x.dobles, 5000), clampInt(x.dejados, 5000)]
-      : [total, 0, 0, 0];
-    const din = o.maneja_recaudo ? [clampInt(x.domicilios, 500e6), clampInt(x.cuotas, 500e6)] : [0, 0];
+    const c = opCampos(o, campos);
+    const cur = actuales.find(a => a.operador_id === o.id) || {};
+    const nuevo = {};
+    for (const k of Object.keys(COL)) {
+      const antes = cur[COL[k]] || 0;
+      nuevo[k] = x[k] === undefined || !c[k] ? antes : clampInt(x[k], MAXV[k]);
+      if (!c[k] && x[k] !== undefined) nuevo[k] = antes; // campo apagado en la sede: no se toca
+    }
     await q(`
       INSERT INTO liq_lineas (liquidacion_id, operador_id, total_planilla, devoluciones, dobles, dejados_oficina, efectivo_domicilios, efectivo_cuotas)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
       ON CONFLICT (liquidacion_id, operador_id) DO UPDATE SET total_planilla=$3, devoluciones=$4, dobles=$5, dejados_oficina=$6, efectivo_domicilios=$7, efectivo_cuotas=$8`,
-      [id, o.id, ...vals, ...din]);
+      [id, o.id, nuevo.total, nuevo.devoluciones, nuevo.dobles, nuevo.dejados, nuevo.domicilios, nuevo.cuotas]);
+    for (const k of Object.keys(COL)) {
+      const antes = cur[COL[k]] || 0;
+      if (antes !== nuevo[k]) await logCambio(id, { operadorId: o.id, campo: k, antes, despues: nuevo[k], userId, origen });
+    }
   }
+}
+
+/** Historial de cambios de una liquidación (más reciente primero). */
+async function cambios(id) {
+  const { rows } = await q(`
+    SELECT c.*, u.full_name, o.nombre AS operador FROM liq_cambios c LEFT JOIN users u ON u.id=c.user_id LEFT JOIN liq_operadores o ON o.id=c.operador_id
+    WHERE c.liquidacion_id=$1 ORDER BY c.updated_at DESC, c.id DESC LIMIT 300`, [id]);
+  return rows.map(r => ({ ...r, campo_txt: CAMPOS_TXT[r.campo] || r.campo }));
 }
 
 /** Transición de estados (R-18). Devuelve la liquidación actualizada. */
@@ -307,6 +394,8 @@ async function transicion(id, accion, { userId, nota } = {}) {
     await client.query('COMMIT');
   } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; }
   finally { client.release(); }
+  const EST = { ENVIADA: accion === 'reabrir' ? 'Reabierta' : 'Enviada', OBSERVADA: 'Devuelta al mensajero', ANULADA: 'Anulada' };
+  await logCambio(id, { campo: 'estado', antes: null, despues: EST[t.a] + (nota ? ': ' + nota : ''), userId, origen: accion === 'enviar' ? 'mensajero' : 'admin' });
   return recalcular(id, { conAlertas: accion !== 'anular' });
 }
 
@@ -324,6 +413,7 @@ async function aprobar(id, userId) {
   const { rowCount } = await q(`UPDATE liquidaciones SET estado='APROBADA', aprobada_at=now(), aprobada_por=$2, updated_at=now() WHERE id=$1 AND estado=$3`, [id, userId, l.estado]);
   if (!rowCount) throw Object.assign(new Error('La liquidación cambió mientras la revisabas. Ábrela de nuevo.'), { status: 409, expose: true });
   l.estado = 'APROBADA';
+  await logCambio(id, { campo: 'estado', antes: null, despues: 'Aprobada', userId, origen: 'admin' });
   return l;
 }
 
@@ -334,7 +424,7 @@ const txt = (v, max = 200) => (v == null ? null : String(v).trim().slice(0, max)
 const bad = msg => Object.assign(new Error(msg), { status: 400, expose: true });
 
 /** Agrega una transferencia (la valida igual para mensajero y liquidador). fotoId ya validada por quien llama. */
-async function addTransferencia(id, b, fotoId) {
+async function addTransferencia(id, b, fotoId, quien = {}) {
   const l = await cargar(id);
   const op = l.operadores.find(o => o.id === Number(b.operador_id) && o.maneja_recaudo);
   if (!op) throw bad('Elige el operador de la transferencia');
@@ -343,14 +433,15 @@ async function addTransferencia(id, b, fotoId) {
   if (!CANALES.some(c => c.valor === b.canal)) throw bad('Elige por dónde llegó (Nequi, Bancolombia…)');
   const ref = txt(b.referencia, 60);
   if (!ref) throw bad('Escribe el número de referencia o aprobación');
-  if (!fotoId) throw bad('Toma la foto del comprobante');
+  if (!fotoId && l.campos.foto_comprobante) throw bad('Toma la foto del comprobante');
   const hora = /^([01]\d|2[0-3]):[0-5]\d$/.test(b.hora || '') ? b.hora : T.bogota().hhmm;
   await q(`INSERT INTO liq_transferencias (liquidacion_id, operador_id, monto, canal, referencia, hora, titular, foto_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-    [id, op.id, monto, b.canal, ref, hora, txt(b.titular, 80), fotoId]);
+    [id, op.id, monto, b.canal, ref, hora, txt(b.titular, 80), fotoId || null]);
+  await logCambio(id, { operadorId: op.id, campo: 'transferencia', antes: null, despues: `+ ${pesos(monto)} ${b.canal} ref. ${ref}`, ...quien });
   return monto;
 }
 
-async function addVereda(id, b, fotoId) {
+async function addVereda(id, b, fotoId, quien = {}) {
   const l = await cargar(id);
   const op = l.operadores.find(o => o.id === Number(b.operador_id) && o.maneja_veredas);
   if (!op) throw bad('Elige el operador de la vereda');
@@ -358,10 +449,21 @@ async function addVereda(id, b, fotoId) {
   if (!municipio) throw bad('Escribe el municipio o vereda');
   await q(`INSERT INTO liq_veredas (liquidacion_id, operador_id, municipio, direccion, paciente, foto_id) VALUES ($1,$2,$3,$4,$5,$6)`,
     [id, op.id, municipio, txt(b.direccion, 120), txt(b.paciente, 80), fotoId || null]);
+  await logCambio(id, { operadorId: op.id, campo: 'vereda', antes: null, despues: `+ ${municipio}`, ...quien });
+}
+
+/** Borra una transferencia o vereda dejando constancia. */
+async function borrarItem(id, tipo, itemId, quien = {}) {
+  const tabla = tipo === 'transferencias' ? 'liq_transferencias' : 'liq_veredas';
+  const { rows: [x] } = await q(`DELETE FROM ${tabla} WHERE id=$1 AND liquidacion_id=$2 RETURNING *`, [itemId, id]);
+  if (!x) return false;
+  await logCambio(id, { operadorId: x.operador_id, campo: tipo === 'transferencias' ? 'transferencia' : 'vereda',
+    antes: tipo === 'transferencias' ? `${pesos(x.monto)} ${x.canal} ref. ${x.referencia}` : x.municipio, despues: 'borrada', ...quien });
+  return true;
 }
 
 module.exports = {
-  addTransferencia, addVereda,
+  addTransferencia, addVereda, borrarItem, logCambio, cambios, camposSede, camposDe, opCampos, operadoresSede, CAMPOS_DEF, CAMPOS_TXT,
   CANALES, TARIFA_KEY, TARIFA_TXT, ESQUEMAS, EDITABLE_MENSAJERO,
   tarifasPara, operadoresActivos, zonasPara, cargar, entradaMotor, bloqueantes, alertas, recalcular,
   crear, asignar, guardarLineas, transicion, aprobar, tieneDatos, defaultsPara, clampInt, semaforoDe,

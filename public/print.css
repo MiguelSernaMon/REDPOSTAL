@@ -100,3 +100,9 @@ table.g.chk tr.grp td{padding:2px 5px}
 .hf .fotos img{height:20mm}
 .hf~.crit-txt{margin-top:5px}
 .res{margin:8px 0}
+/* Liquidación del día (horizontal) */
+table.g.lqp{font-size:8pt}
+table.g.lqp td{height:26px;vertical-align:middle}
+table.g.lqp th.c{text-align:center}
+table.g tr.tot td{background:#e2e8f0!important;font-weight:800}
+table.g td small{color:#64748b}

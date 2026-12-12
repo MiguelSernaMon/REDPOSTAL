@@ -35,27 +35,33 @@ App web para que los mensajeros diligencien a diario el **ANEXO 1 – Formato de
 - **Borrado automático a los 4 meses**: cada 6 horas se borran las fotos de inspecciones (moto, selfie y daños) con más de 4 meses. Se conservan las fotos de perfil de mensajeros y motos. El plazo se puede cambiar en **Ajustes** (0 = nunca). Con 100 mensajeros y 2 fotos diarias, el espacio se estabiliza en ≈0,5 GB.
 - Al actualizar, la migración 3 pasa la placa, el SOAT y la tecnomecánica que estaban en el perfil de cada mensajero a la nueva tabla de motos y se los asigna como moto fija principal.
 
-## Liquidación diaria (pestaña 💰 Liquidación)
+## Liquidación diaria (interruptor 💰 Liquidación)
 
-Módulo para cuadrar al final del día cuánto efectivo entrega cada mensajero y cuánto se le paga. El cálculo es una copia exacta del motor de Liquiminator (reglas R-04 a R-14) y está probado contra las jornadas reales del Excel: da el mismo resultado al peso.
+Módulo para cuadrar al final del día cuánto efectivo entrega cada mensajero y cuánto se le paga. El cálculo es una copia exacta del motor de Liquiminator (reglas R-04 a R-14), probado contra jornadas reales: da el mismo resultado al peso.
 
-- **Encendido por sede.** Viene **apagado**. Mientras esté apagado, los mensajeros no ven nada y el liquidador llena las liquidaciones desde el panel. Al encenderlo en una sede (Liquidación → ⚙️ Configuración), sus mensajeros ven una pestaña **💰 Liquidación** en la misma pantalla de la inspección.
-- **Lo que llena el mensajero** (todo en una pantalla, con autoguardado y funciona sin señal):
-  1. Su zona (solo la primera vez; luego queda la de su última jornada).
-  2. Paquetes de la planilla por operador: total, devueltos, dobles, dejados en oficina.
-  3. Dinero cobrado: domicilios (todo, incluidas transferencias) y cuotas moderadoras.
-  4. Transferencias: valor, canal (Nequi, Daviplata…), referencia, hora y **foto obligatoria del comprobante**.
-  5. Entregas en vereda (foto opcional).
-  6. Ve en vivo cuánto se le paga y **cuánto debe entregar**, y envía.
-- **Quién liquida:** los administradores de la sede del mensajero (el administrador general, todas).
-- **Consola del día:** semáforo por liquidación (🔴 alertas rojas, 🟡 revisar, 🟢 limpia), totales del día, “aprobar las limpias” en lote, mensajeros que no han empezado (“llenarla yo” o “no laboró”).
-- **Revisión:** cambiar jornada, zona, mínimo especial (con motivo) y otros pagos; corregir la planilla; verificar o rechazar transferencias viendo el comprobante; devolver al mensajero con una nota; aprobar, anular o reabrir. Todo queda en el historial.
-- **Validaciones que impiden enviar:** transferencia sin foto o sin referencia, dobles + dejados mayores que la planilla, dinero sin paquetes, veredas de más, transferencia rechazada, negativos.
-- **Alertas para el liquidador:** comprobante repetido (misma foto, detectado por huella del archivo), referencia repetida (también contra días anteriores), la empresa le debe al mensajero, recaudo fuera de lo normal (±3 desviaciones, con 10 jornadas o más), transferencias > 60 %, más de 20 extras, cambio de zona, devoluciones > 15 %, enviada después de la hora de corte, no llegó al mínimo, paquetes sin recaudo.
-- **Configuración:** operadores (Helpharma, Diswifarma, Evediza), 27 zonas con su mínimo, tarifas con fecha de vigencia (las aprobadas nunca cambian), hora de corte.
-- **Excel:** del día y por fechas (resumen por mensajero, detalle con columnas por operador y hoja de transferencias). **Impresión** del comprobante de liquidación en tamaño carta con firmas.
-- Las fotos de comprobantes no se borran a los 4 meses (son soporte contable).
-- Pruebas del motor: `GOLDEN_DIR=<carpeta con jornada-*.json> node --test test/engine.golden.test.js` (los datos reales no se suben al repositorio).
+En el panel, un **interruptor arriba** (🛵 Inspección / 💰 Liquidación) cambia de módulo: cada uno tiene su propio menú. La liquidación **siempre se ve por sede** (selector de sede dentro del módulo).
+
+**Menú de Liquidación**
+- **📋 Hoja del día**: una hoja de cálculo mejorada con todos los mensajeros de la sede.
+  - Columnas agrupadas (jornada, cada operador, resultado); nombre y encabezados fijos; fila de totales fija abajo.
+  - Teclado como en Excel: flechas, Enter/F2 para editar, escribir un número reemplaza, Tab, Supr pone en 0, Shift+flechas o arrastrar para seleccionar, **copiar y pegar bloques desde Excel**, Ctrl+Z deshacer.
+  - Autoguardado celda a celda con indicador (“Guardando… / ✓ Todo guardado”) y reintento si se cae la red; el resultado se recalcula al instante.
+  - Llenar la de cualquier mensajero escribiendo en su fila (si no existía, se crea).
+  - Marca naranja en la esquina = el liquidador cambió lo que puso el mensajero (al pasar el mouse dice qué puso y a qué hora). Marca morada = mínimo especial u otros pagos con motivo.
+  - Columna “Llenado”: a qué hora envió el mensajero, si fue tarde o si la llenó el liquidador.
+  - KPIs del día que filtran la hoja con un clic, búsqueda, filtros, aprobar en lote las que no tienen alertas rojas, exportar como **página web/PDF** (horizontal, con columna de firma) o **Excel**.
+  - **Panel lateral** al tocar un nombre: resumen y alertas, transferencias con comprobante (verificar/rechazar), veredas, **historial campo por campo** (quién, qué valor antes y después, a qué hora) y acciones (aprobar, devolver, anular, reabrir, otra línea, imprimir).
+- **Excusas**: si un mensajero no llenó un día, se le pone excusa (no laboró, descanso, incapacidad, permiso, vacaciones, calamidad, otro), incluso para varios días seguidos. Los días con excusa no cuentan como “sin llenar”.
+- **🗓 Historial**: cada día con su estado (cerrado, faltan, por revisar), avance de aprobación y totales; clic para abrir la hoja de ese día; web o Excel por día y por rango.
+- **📊 Informe**: KPIs de dinero (efectivo a recibir, pagos, transferencias), operación (paquetes, extras, veredas), cumplimiento (llenadas vs. esperadas, a tiempo, sin llenar, excusas, por liquidador, alertas, rechazos), gráfica día a día, por operador, por canal, por mensajero y alertas más frecuentes. Exportable como web/PDF o Excel.
+- **👤 Seguimiento**: cumplimiento de cada mensajero, días sin llenar (avisa rachas), tarde, alertas y dinero; calendario por mensajero para poner excusas o abrir cualquier día.
+- **⚙️ Configuración por sede**: quién la llena (mensajeros desde el celular o solo el liquidador), **qué campos se piden** (operadores de la sede, devueltos, dobles, dejados, domicilios, cuotas, transferencias, veredas), si la foto del comprobante es obligatoria y si el mensajero elige su zona. Además zonas con su mínimo, tarifas con fecha de vigencia (las aprobadas nunca cambian), operadores y hora de corte.
+
+**Mensajero**: si su sede la tiene encendida, ve 💰 Liquidación junto a la inspección, solo con los campos de su sede; autoguardado, funciona sin señal y muestra en vivo cuánto le pagan y cuánto entrega.
+
+**Control**: validaciones que impiden enviar o aprobar (falta zona, transferencia sin foto o referencia, dobles + dejados mayores que la planilla, dinero sin paquetes, veredas de más, transferencia rechazada) y alertas (comprobante repetido por huella del archivo, referencia repetida incluso en otros días, la empresa le debe, recaudo fuera de lo normal, transferencias > 60 %, más de 20 extras, cambio de zona, devoluciones > 15 %, enviada tarde, no llegó al mínimo, paquetes sin recaudo). Las fotos de comprobantes no se borran a los 4 meses (son soporte contable).
+
+Pruebas del motor: `GOLDEN_DIR=<carpeta con jornada-*.json> npm test` (los datos reales no se suben al repositorio).
 
 ## Reglas de negocio (tomadas del formato)
 
@@ -156,6 +162,7 @@ src/fotos.js             subida, lectura con permisos y limpieza de fotos
 src/liq/engine.js        motor de liquidación (copia exacta de Liquiminator)
 src/liq/service.js       validaciones, alertas y estados de la liquidación
 src/liq/export.js        Excel de liquidación
+src/liq/reportes.js      hoja del día, historial, informe y seguimiento
 src/routes-liq-*.js      API de liquidación (mensajero y administrador)
 test/                    pruebas del motor contra jornadas reales
 public/                  login, formulario móvil (m.*, liq-m.js) y panel (admin.*, liq-admin.js)

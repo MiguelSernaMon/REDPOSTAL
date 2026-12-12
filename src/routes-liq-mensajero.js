@@ -39,7 +39,7 @@ function vista(l) {
   return {
     id: l.id, fecha: l.fecha, linea: l.linea, estado: l.estado, esquema: l.esquema, esquema_txt: S.ESQUEMAS[l.esquema].etiqueta,
     lleva_zona: S.ESQUEMAS[l.esquema].llevaZona, zona_id: l.zona_id, zona_nombre: l.zona_nombre, paqueteo_minimo: l.paqueteo_minimo,
-    otros_pagos: l.otros_pagos, nota: l.nota, enviada_at: l.enviada_at, aprobada_at: l.aprobada_at,
+    otros_pagos: l.otros_pagos, nota: l.nota, foto_obligatoria: l.campos.foto_comprobante, zona_mensajero: l.campos.zona_mensajero, enviada_at: l.enviada_at, aprobada_at: l.aprobada_at,
     operadores: l.operadores.map(o => ({
       ...o,
       transferencias: o.transferencias.map(t => ({ id: t.id, monto: t.monto, canal: t.canal, referencia: t.referencia, hora: t.hora, titular: t.titular, foto_id: t.foto_id, verificacion: t.verificacion, nota: t.nota })),
@@ -60,7 +60,7 @@ r.get('/hoy', async (req, res) => {
   res.json({
     activa: true, fecha: hoy, liquidacion: vista(l),
     lineas: todas.map(x => ({ id: x.id, linea: x.linea, esquema: S.ESQUEMAS[x.esquema].etiqueta, estado: x.estado })),
-    zonas: S.ESQUEMAS[l.esquema].llevaZona && !l.zona_id ? await S.zonasPara(req.user.sede_id) : [],
+    zonas: S.ESQUEMAS[l.esquema].llevaZona && !l.zona_id && l.campos.zona_mensajero ? await S.zonasPara(req.user.sede_id) : [],
     canales: S.CANALES,
   });
 });
@@ -76,18 +76,19 @@ r.put('/:id/zona', async (req, res) => {
   const x = await propia(req, res); if (!x) return;
   if (!editable(res, x)) return;
   const l = await S.cargar(x.id || Number(req.params.id));
+  if (!l.campos.zona_mensajero) return err(res, 409, 'La zona la asigna el liquidador. Avísale para que te la ponga.');
   if (l.zona_id || !S.ESQUEMAS[l.esquema].llevaZona) return err(res, 409, 'Tu zona ya está asignada. Si está mal, avísale al liquidador.');
   const zid = Number((req.body || {}).zona_id);
   const zonas = await S.zonasPara(req.user.sede_id);
   if (!zonas.some(z => z.id === zid)) return err(res, 400, 'Elige una zona de la lista');
-  const out = await S.asignar(Number(req.params.id), { esquema: l.esquema, zona_id: zid }, req.user.id);
+  const out = await S.asignar(Number(req.params.id), { esquema: l.esquema, zona_id: zid }, req.user.id, 'mensajero');
   res.json(vista(out));
 });
 
 r.put('/:id', async (req, res) => {
   const x = await propia(req, res); if (!x) return;
   if (!editable(res, x)) return;
-  await S.guardarLineas(Number(req.params.id), (req.body || {}).lineas);
+  await S.guardarLineas(Number(req.params.id), (req.body || {}).lineas, { userId: req.user.id, origen: 'mensajero' });
   const l = await S.recalcular(Number(req.params.id));
   res.json({ resultado: l.resultado, bloqueantes: l.bloqueantes });
 });
@@ -98,7 +99,7 @@ r.post('/:id/transferencias', async (req, res) => {
   const b = req.body || {}, id = Number(req.params.id);
   const [foto] = await ownPhotos(req.user.id, [b.foto_id]);
   try {
-    const monto = await S.addTransferencia(id, b, foto);
+    const monto = await S.addTransferencia(id, b, foto, { userId: req.user.id, origen: 'mensajero' });
     audit(req.user.id, 'liq_transferencia', { liquidacion_id: id, monto });
   } catch (e) { return err(res, e.status || 500, e.expose ? e.message : 'Error interno'); }
   res.status(201).json(vista(await S.recalcular(id)));
@@ -107,7 +108,7 @@ r.post('/:id/transferencias', async (req, res) => {
 r.delete('/:id/transferencias/:tid', async (req, res) => {
   const x = await propia(req, res); if (!x) return;
   if (!editable(res, x)) return;
-  await q(`DELETE FROM liq_transferencias WHERE id=$1 AND liquidacion_id=$2`, [Number(req.params.tid), Number(req.params.id)]);
+  await S.borrarItem(Number(req.params.id), 'transferencias', Number(req.params.tid), { userId: req.user.id, origen: 'mensajero' });
   res.json(vista(await S.recalcular(Number(req.params.id))));
 });
 
@@ -116,14 +117,14 @@ r.post('/:id/veredas', async (req, res) => {
   if (!editable(res, x)) return;
   const b = req.body || {}, id = Number(req.params.id);
   const [foto] = await ownPhotos(req.user.id, [b.foto_id]);
-  try { await S.addVereda(id, b, foto); } catch (e) { return err(res, e.status || 500, e.expose ? e.message : 'Error interno'); }
+  try { await S.addVereda(id, b, foto, { userId: req.user.id, origen: 'mensajero' }); } catch (e) { return err(res, e.status || 500, e.expose ? e.message : 'Error interno'); }
   res.status(201).json(vista(await S.recalcular(id)));
 });
 
 r.delete('/:id/veredas/:vid', async (req, res) => {
   const x = await propia(req, res); if (!x) return;
   if (!editable(res, x)) return;
-  await q(`DELETE FROM liq_veredas WHERE id=$1 AND liquidacion_id=$2`, [Number(req.params.vid), Number(req.params.id)]);
+  await S.borrarItem(Number(req.params.id), 'veredas', Number(req.params.vid), { userId: req.user.id, origen: 'mensajero' });
   res.json(vista(await S.recalcular(Number(req.params.id))));
 });
 
@@ -131,7 +132,7 @@ r.post('/:id/enviar', async (req, res) => {
   const x = await propia(req, res); if (!x) return;
   if (!editable(res, x)) return;
   const id = Number(req.params.id);
-  if ((req.body || {}).lineas) await S.guardarLineas(id, req.body.lineas);
+  if ((req.body || {}).lineas) await S.guardarLineas(id, req.body.lineas, { userId: req.user.id, origen: 'mensajero' });
   const l = await S.recalcular(id);
   if (l.bloqueantes.length) return res.status(400).json({ error: 'Corrige esto antes de enviar', bloqueantes: l.bloqueantes });
   const out = await S.transicion(id, 'enviar', { userId: req.user.id });

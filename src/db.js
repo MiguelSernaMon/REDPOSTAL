@@ -360,6 +360,35 @@ const MIGRATIONS = [
    INSERT INTO liq_tarifas (codigo, valor, vigente_desde) VALUES
      ('EXTRA_ESTANDAR',2000,'2026-01-01'), ('EXTRA_PRIORITARIO',3000,'2026-01-01'), ('VEREDA',3300,'2026-01-01'),
      ('EXTERNO_RUTA',3000,'2026-01-01'), ('EXTERNO_PRIORITARIO',8800,'2026-01-01');`,
+
+  // 6. Liquidación por sede: campos configurables, excusas (novedades) e historial de cambios campo por campo.
+  `ALTER TABLE sedes ADD COLUMN liq_campos JSONB;
+   CREATE TABLE liq_novedades (
+     id SERIAL PRIMARY KEY,
+     user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+     sede_id INT REFERENCES sedes(id),
+     fecha DATE NOT NULL,
+     tipo TEXT NOT NULL CHECK (tipo IN ('NO_LABORO','DESCANSO','INCAPACIDAD','PERMISO','VACACIONES','CALAMIDAD','OTRO')),
+     nota TEXT,
+     created_by INT REFERENCES users(id),
+     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+     UNIQUE (user_id, fecha)
+   );
+   CREATE INDEX liq_novedades_fecha_idx ON liq_novedades (sede_id, fecha);
+   CREATE TABLE liq_cambios (
+     id BIGSERIAL PRIMARY KEY,
+     liquidacion_id BIGINT NOT NULL REFERENCES liquidaciones(id) ON DELETE CASCADE,
+     operador_id INT REFERENCES liq_operadores(id),
+     campo TEXT NOT NULL,
+     antes TEXT,
+     despues TEXT,
+     user_id INT REFERENCES users(id),
+     origen TEXT NOT NULL CHECK (origen IN ('mensajero','admin','sistema')),
+     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+   );
+   CREATE INDEX liq_cambios_liq_idx ON liq_cambios (liquidacion_id, created_at);
+   CREATE INDEX liquidaciones_sede_fecha_idx ON liquidaciones (sede_id, fecha);`,
 ];
 
 async function migrate() {
