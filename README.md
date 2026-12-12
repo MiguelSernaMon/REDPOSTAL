@@ -23,9 +23,16 @@ App web para que los mensajeros diligencien a diario el **ANEXO 1 – Formato de
 - Al hacer la inspección, el mensajero **elige la moto del día** entre las suyas. Si usa una que no tiene asignada, toca **"Otra moto"** y escribe la placa (alquilada o prestada). La moto queda creada **"por revisar"** y sale una alerta para que el admin complete sus documentos.
 - **Fotos en la inspección**: de la moto, del mensajero (selfie) y hasta 3 de lo que está malo. Las dos primeras pueden ser obligatorias o no (en Ajustes).
 - **Fotos de perfil**: del mensajero y de cada moto. La primera selfie queda como foto del mensajero si no tenía.
-- Las fotos se **comprimen en el celular** (máx. 1024 px, ~80–200 KB) y se suben apenas se toman. Si no hay señal, quedan guardadas en el teléfono y se suben al enviar.
-- Se guardan en **PostgreSQL** (tabla `fotos`), así que entran en los respaldos de la base de datos y funcionan con varias réplicas. Cada foto solo la ven quien la subió y los administradores de su sede.
-- Espacio aproximado: 2 fotos × 100 mensajeros × 25 días ≈ 0,5 GB al mes. En **Ajustes** se puede indicar que las fotos de inspecciones con más de *N* meses se borren solas (0 = nunca). Las fotos de perfil y de las motos no se borran.
+- **Optimización de fotos con [sharp](https://sharp.pixelplumbing.com/)** (libvips, la librería de imágenes más rápida para Node):
+  1. El celular primero reduce la foto a 1280 px para gastar menos datos al subirla. Si no puede, envía el original (hasta 15 MB).
+  2. El servidor la **endereza**, la deja en máximo 1280 px, la guarda en **WebP** (calidad 62) y le **quita todos los metadatos, incluida la ubicación GPS**.
+  3. Genera además una **miniatura WebP de 360 px (≈10 KB)**, que es la que se usa en listas, tarjetas, avatares e impresiones. La foto completa solo se descarga al abrirla.
+  - Resultado típico: una foto de 12 MP (5–6 MB) queda en **≈70–140 KB** más una miniatura de ≈10 KB.
+  - Las fotos subidas antes de esta versión se optimizan solas en segundo plano.
+  - Se usa un solo hilo por imagen para no saturar servidores pequeños.
+- Si no hay señal, las fotos quedan guardadas en el teléfono y se suben al enviar.
+- Se guardan en **PostgreSQL** (tabla `fotos`), así que entran en los respaldos y funcionan con varias réplicas. Cada foto solo la ven quien la subió y los administradores de su sede.
+- **Borrado automático a los 4 meses**: cada 6 horas se borran las fotos de inspecciones (moto, selfie y daños) con más de 4 meses. Se conservan las fotos de perfil de mensajeros y motos. El plazo se puede cambiar en **Ajustes** (0 = nunca). Con 100 mensajeros y 2 fotos diarias, el espacio se estabiliza en ≈0,5 GB.
 - Al actualizar, la migración 3 pasa la placa, el SOAT y la tecnomecánica que estaban en el perfil de cada mensajero a la nueva tabla de motos y se los asigna como moto fija principal.
 
 ## Reglas de negocio (tomadas del formato)

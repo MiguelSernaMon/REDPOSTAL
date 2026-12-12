@@ -30,7 +30,7 @@ const DEFAULT_SETTINGS = {
   dias_compromiso_menor: 3,      // plazo por defecto para hallazgos menores
   foto_moto_obligatoria: true,   // la inspección exige foto de la moto
   selfie_obligatoria: true,      // la inspección exige foto del mensajero
-  meses_fotos: 0,                // borrar fotos de inspecciones más viejas que N meses (0 = nunca)
+  meses_fotos: 4,                // borrar fotos de inspecciones más viejas que N meses (0 = nunca)
 };
 
 // Migraciones versionadas. Agregue nuevas al final, nunca edite las existentes.
@@ -223,6 +223,15 @@ const MIGRATIONS = [
      SELECT u.id, m.id, 'fija', TRUE FROM users u JOIN motos m ON upper(m.placa)=upper(u.placa)
      WHERE u.role='mensajero' AND u.deleted_at IS NULL;
    UPDATE inspections i SET moto_id=m.id, moto_origen='fija' FROM motos m WHERE upper(m.placa)=upper(i.placa);`,
+
+  // 4. Fotos optimizadas con sharp (WebP + miniatura) y borrado automático a los 4 meses
+  `ALTER TABLE fotos ADD COLUMN thumb BYTEA;
+   ALTER TABLE fotos ADD COLUMN ancho INTEGER;
+   ALTER TABLE fotos ADD COLUMN alto INTEGER;
+   ALTER TABLE fotos ADD COLUMN bytes_original INTEGER;
+   ALTER TABLE fotos ADD COLUMN optimizada BOOLEAN NOT NULL DEFAULT FALSE;
+   CREATE INDEX fotos_pendientes_idx ON fotos (id) WHERE NOT optimizada;
+   UPDATE settings SET value = jsonb_set(value, '{meses_fotos}', '4') WHERE key='general';`,
 ];
 
 async function migrate() {

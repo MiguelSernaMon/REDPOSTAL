@@ -46,8 +46,9 @@
   const initials = n => String(n || '?').trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase();
   // Fotos: se comprimen en el navegador y se suben a /api/fotos
   const fotoUrl = id => '/api/fotos/' + id;
+  const thumbUrl = id => '/api/fotos/' + id + '?t=1'; // miniatura WebP de 360 px
   const avatar = (u, cls = '') => u && u.foto_id
-    ? `<img class="av ${cls}" src="${fotoUrl(u.foto_id)}" alt="" loading="lazy">`
+    ? `<img class="av ${cls}" src="${thumbUrl(u.foto_id)}" alt="" loading="lazy">`
     : `<span class="av ${cls}">${esc(initials((u && (u.full_name || u.nombre)) || '?'))}</span>`;
   function compressImg(file, max = 1280, quality = 0.7) {
     return new Promise((resolve, reject) => {
@@ -72,7 +73,7 @@
   /** Campo de foto dentro de un formulario: <input hidden name> + vista previa. */
   const photoField = (name, current, label, icon = '📷') => `<div class="pfield" data-pfield="${name}">
       <input type="hidden" name="${name}" value="${current || ''}">
-      <label class="pprev">${current ? `<img src="${fotoUrl(current)}" alt="">` : `<span>${icon}</span>`}<input type="file" accept="image/*" class="hfile"></label>
+      <label class="pprev">${current ? `<img src="${thumbUrl(current)}" alt="">` : `<span>${icon}</span>`}<input type="file" accept="image/*" class="hfile"></label>
       <div><b>${label}</b><div class="small muted">Toca la imagen para tomar o elegir una foto</div>
       <button type="button" class="btn sm sec pclear" ${current ? '' : 'hidden'}>Quitar foto</button></div></div>`;
   function bindPhotoFields(root, tipo) {
@@ -84,7 +85,7 @@
         prev.classList.add('busy');
         try {
           const fid = await uploadPhoto(file, tipo);
-          hidden.value = fid; prev.querySelector('img, span').outerHTML = `<img src="${fotoUrl(fid)}" alt="">`; clear.hidden = false;
+          hidden.value = fid; prev.querySelector('img, span').outerHTML = `<img src="${thumbUrl(fid)}" alt="">`; clear.hidden = false;
         } catch (er) { toast(er.message, 4000); }
         prev.classList.remove('busy');
       };
@@ -92,7 +93,7 @@
     });
   }
   const fotoVal = v => (v ? Number(v) : null);
-  const thumbs = ids => ids.filter(Boolean).map(([fid, cap]) => `<a class="thumb" href="${fotoUrl(fid)}" target="_blank" rel="noopener"><img src="${fotoUrl(fid)}" alt="" loading="lazy"><span>${esc(cap)}</span></a>`).join('');
+  const thumbs = ids => ids.filter(Boolean).map(([fid, cap]) => `<a class="thumb" href="${fotoUrl(fid)}" target="_blank" rel="noopener"><img src="${thumbUrl(fid)}" alt="" loading="lazy"><span>${esc(cap)}</span></a>`).join('');
   const plate = p => { const v = String(p || '').toUpperCase(); return v ? `<div class="plate" title="Placa ${esc(v)}"><b>${esc(v.slice(0, 3))}</b><b>${esc(v.slice(3))}</b><small>COLOMBIA</small></div>` : '<div class="plate none">SIN<br>PLACA</div>'; };
   function closeModal() { $('modal').classList.add('hidden'); $('mbody').innerHTML = ''; }
   $('mx').onclick = closeModal;
@@ -600,7 +601,7 @@
           <h3 style="margin:14px 0 6px">📷 Fotos en la inspección</h3>
           <label style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="checkbox" name="foto_moto_obligatoria" ${s.foto_moto_obligatoria ? 'checked' : ''}> Exigir foto de la moto</label>
           <label style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="checkbox" name="selfie_obligatoria" ${s.selfie_obligatoria ? 'checked' : ''}> Exigir foto del mensajero (selfie)</label>
-          <label class="f" style="margin-top:8px"><span>Borrar fotos de inspecciones con más de … meses (0 = nunca)</span><input type="number" name="meses_fotos" min="0" max="120" value="${s.meses_fotos || 0}"></label>
+          <label class="f" style="margin-top:8px"><span>Las fotos de las inspecciones se borran solas a los … meses (por defecto 4; 0 = nunca)</span><input type="number" name="meses_fotos" min="0" max="120" value="${s.meses_fotos || 0}"></label>
           ${sup ? '<button class="btn">Guardar ajustes</button>' : ''}
         </fieldset></form>
       </section>
@@ -664,7 +665,7 @@
   function motoCard(m, opts = {}) {
     const old = opts.asignacion && m.hasta && m.hasta < META.hoy.date;
     return `<div class="mcard2 ${old ? 'old' : ''}" data-moto="${m.id}">
-      ${m.foto_id ? `<img class="mph" src="${fotoUrl(m.foto_id)}" alt="" loading="lazy">` : '<span class="mph none">🏍️</span>'}
+      ${m.foto_id ? `<img class="mph" src="${thumbUrl(m.foto_id)}" alt="" loading="lazy">` : '<span class="mph none">🏍️</span>'}
       <div class="mbody">
         <div class="mtop"><span class="mini-plate">${esc(m.placa)}</span>${opts.asignacion ? asigTag(m) : ''}${m.por_revisar ? '<span class="pill p-bad">Por revisar</span>' : ''}${m.active === false ? '<span class="pill p-na">Inactiva</span>' : ''}</div>
         <div class="small"><b>${esc([m.marca, m.modelo].filter(Boolean).join(' ') || 'Sin marca')}</b> <span class="muted">· ${PROP[m.propiedad] || ''}${m.propietario ? ' (' + esc(m.propietario) + ')' : ''}</span></div>
@@ -755,7 +756,7 @@
     const changed = () => { USERS_CACHE = null; if (TAB === 'motos') motos(); after && after(); again(); };
     const b = modal(`${back ? '<button class="btn sm sec back" id="bkM">← Volver</button>' : ''}
       <div class="mhead">
-        ${m.foto_id ? `<a href="${fotoUrl(m.foto_id)}" target="_blank" rel="noopener"><img class="mbig" src="${fotoUrl(m.foto_id)}" alt=""></a>` : '<span class="mbig none">🏍️</span>'}
+        ${m.foto_id ? `<a href="${fotoUrl(m.foto_id)}" target="_blank" rel="noopener"><img class="mbig" src="${thumbUrl(m.foto_id)}" alt=""></a>` : '<span class="mbig none">🏍️</span>'}
         <div style="flex:1;min-width:200px">${plate(m.placa)}
           <h2 style="margin:8px 0 2px">${esc([m.marca, m.modelo].filter(Boolean).join(' ') || 'Moto sin marca')}</h2>
           <div class="muted small">${PROP[m.propiedad]}${m.propietario ? ' · Dueño: ' + esc(m.propietario) : ''}${m.color ? ' · ' + esc(m.color) : ''}${m.sede ? ' · 🏢 ' + esc(m.sede) : ''}</div>
@@ -850,7 +851,7 @@
       const f = q.toLowerCase();
       const rows = list.filter(tests[filtro]).filter(m => !f || [m.placa, m.marca, m.modelo, m.propietario, ...m.asignados.map(a => a.nombre)].join(' ').toLowerCase().includes(f));
       $('ml').innerHTML = rows.length ? `<div class="mlist">${rows.map(m => `<article class="mcard3 ${m.active ? '' : 'off'}" data-moto="${m.id}">
-          ${m.foto_id ? `<img class="mph" src="${fotoUrl(m.foto_id)}" alt="" loading="lazy">` : '<span class="mph none">🏍️</span>'}
+          ${m.foto_id ? `<img class="mph" src="${thumbUrl(m.foto_id)}" alt="" loading="lazy">` : '<span class="mph none">🏍️</span>'}
           <div class="mbody"><div class="mtop"><span class="mini-plate">${esc(m.placa)}</span>${m.por_revisar ? '<span class="pill p-bad">Por revisar</span>' : ''}${m.active ? '' : '<span class="pill p-na">Inactiva</span>'}</div>
             <div class="small"><b>${esc([m.marca, m.modelo].filter(Boolean).join(' ') || 'Sin marca')}</b> <span class="muted">· ${PROP[m.propiedad]}</span></div>
             <div class="small muted">${m.asignados.length ? '👤 ' + m.asignados.map(a => esc(a.nombre) + (a.tipo === 'temporal' ? ` (${fCorta(a.desde)}–${fCorta(a.hasta)})` : '')).join(', ') : 'Sin asignar'}${multiSede() && m.sede ? ' · 🏢 ' + esc(m.sede) : ''}</div>

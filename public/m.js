@@ -64,7 +64,7 @@
           : m.principal && motos.length > 1 ? '<span class="mtag">Principal</span>' : '';
         return '<input type="radio" name="moto" id="mo_' + m.id + '" value="' + m.id + '">' +
           '<label class="mcard" for="mo_' + m.id + '">' +
-          (m.foto_id ? '<img class="mimg" src="/api/fotos/' + m.foto_id + '" alt="" loading="lazy">' : '<span class="mimg ph">🏍️</span>') +
+          (m.foto_id ? '<img class="mimg" src="/api/fotos/' + m.foto_id + '?t=1" alt="" loading="lazy">' : '<span class="mimg ph">🏍️</span>') +
           '<span class="minfo"><span class="plate-s">' + esc(m.placa) + '</span><span class="mname">' + esc([m.marca, m.modelo].filter(Boolean).join(' ') || 'Moto') + '</span>' + tag + '</span>' +
           '<span class="mchk">✓</span></label>';
       }).join('') +
@@ -213,19 +213,19 @@
   var PH = { moto: null, selfie: null, dano: [] }, SHOW_DANO = false;
   var PH_TXT = { moto: ['📷', 'Foto de la moto', 'Que se vea la placa'], selfie: ['🤳', 'Tu foto', 'Una foto de tu cara'] };
   function phId(x) { return x && x.id ? x.id : null; }
-  function phDraft(x) { return x ? (x.id ? { id: x.id } : { data: x.data }) : null; }
+  function phDraft(x) { return x ? (x.id ? { id: x.id } : x.data ? { data: x.data } : null) : null; }
   function phLoad(x, tipo) { return x && (x.id || x.data) ? { id: x.id || null, data: x.data || null, tipo: tipo } : null; }
-  function phSrc(x) { return x.data || '/api/fotos/' + x.id; }
+  function phSrc(x) { return x.data || x.url || '/api/fotos/' + x.id + '?t=1'; }
 
   function compress(file, cb) {
     var url = (window.URL || window.webkitURL).createObjectURL(file), img = new Image();
     img.onload = function () {
       try {
-        var max = 1024, w = img.naturalWidth || img.width, h = img.naturalHeight || img.height, k = Math.min(1, max / Math.max(w, h));
+        var max = 1280, w = img.naturalWidth || img.width, h = img.naturalHeight || img.height, k = Math.min(1, max / Math.max(w, h));
         var c = document.createElement('canvas'); c.width = Math.round(w * k); c.height = Math.round(h * k);
         c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
         (window.URL || window.webkitURL).revokeObjectURL(url);
-        cb(null, c.toDataURL('image/jpeg', 0.62));
+        cb(null, c.toDataURL('image/jpeg', 0.72)); // el servidor la optimiza (WebP) con sharp
       } catch (e) { cb(e); }
     };
     img.onerror = function () { cb(new Error('No se pudo leer la foto')); };
@@ -239,9 +239,9 @@
   function upload(x) {
     if (x.id) return Promise.resolve(x);
     if (x.p) return x.p;
-    x.err = false; x.p = fetch('/api/fotos?tipo=' + x.tipo, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'image/jpeg' }, body: toBlob(x.data) })
+    x.err = false; x.p = fetch('/api/fotos?tipo=' + x.tipo, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': x.blob ? (x.blob.type || 'application/octet-stream') : 'image/jpeg' }, body: x.blob || toBlob(x.data) })
       .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || 'No se pudo subir la foto'); return j; }); })
-      .then(function (j) { x.id = j.id; x.p = null; renderPhotos(); saveDraft(); return x; },
+      .then(function (j) { x.id = j.id; x.p = null; x.blob = null; renderPhotos(); saveDraft(); return x; },
         function (e) { x.p = null; x.err = true; renderPhotos(); throw e; });
     renderPhotos();
     return x.p;
@@ -253,8 +253,8 @@
   function takePhoto(kind, file) {
     toast('Procesando foto…', 1200);
     compress(file, function (err, data) {
-      if (err) return uiDialog({ tone: 'warn', title: 'No se pudo usar la foto', message: 'Intenta tomarla otra vez.', cancelText: null, confirmText: 'Entendido' });
-      var x = { data: data, id: null, tipo: kind };
+      // Si el celular no puede reducirla, se envía el original y el servidor la optimiza
+      var x = err ? { blob: file, url: (window.URL || window.webkitURL).createObjectURL(file), id: null, tipo: kind } : { data: data, id: null, tipo: kind };
       if (kind === 'dano') { if (PH.dano.length >= 3) return toast('Máximo 3 fotos del daño'); PH.dano.push(x); }
       else { PH[kind] = x; $('ph_' + kind).classList.remove('miss'); }
       renderPhotos(); saveDraft();
