@@ -4,12 +4,8 @@
 const { q, getSettings } = require('./db');
 const T = require('./time');
 const { CHECKS, DOC_KEYS, labelOf } = require('./checks');
+const { placaActualSql, docsFor, asignacionesVigentes } = require('./motos');
 
-const DOCS = [
-  { field: 'licencia_vence', label: 'Licencia de conducción' },
-  { field: 'soat_vence', label: 'SOAT' },
-  { field: 'tecno_vence', label: 'Revisión tecnomecánica' },
-];
 
 /** Agrega "AND col = ANY($n)" si hay filtro de sedes. */
 function sedeSql(col, sedes, params) {
@@ -22,10 +18,10 @@ function sedeSql(col, sedes, params) {
 const limitOf = (u, settings) => u.sede_limite || settings.hora_limite;
 
 async function activeMessengers(sedes, settings) {
-  const params = [];
+  const params = [T.today()];
   const { rows } = await q(`
-    SELECT u.id, u.username, u.full_name, u.telefono, u.area, u.placa, u.marca, u.modelo, u.responsable,
-           u.licencia_vence, u.soat_vence, u.tecno_vence, u.sede_id, s.nombre AS sede, s.hora_limite AS sede_limite,
+    SELECT u.id, u.username, u.full_name, u.telefono, u.area, ${placaActualSql('u', '$1::date')} AS placa, u.responsable,
+           u.licencia_vence, u.sede_id, u.foto_id, s.nombre AS sede, s.hora_limite AS sede_limite,
            (u.created_at AT TIME ZONE 'America/Bogota')::date AS creado,
            to_char(u.created_at AT TIME ZONE 'America/Bogota','HH24:MI') AS creado_hhmm
     FROM users u LEFT JOIN sedes s ON s.id=u.sede_id
@@ -49,17 +45,8 @@ function forEachExpected(users, from, to, settings, cb) {
   }
 }
 
-function docStatus(u, settings, todayStr) {
-  const limit = T.addDays(todayStr, settings.dias_aviso_docs);
-  return DOCS.map(d => {
-    const v = u[d.field];
-    let estado = 'vigente';
-    if (!v) estado = 'sin_fecha';
-    else if (v < todayStr) estado = 'vencido';
-    else if (v <= limit) estado = 'por_vencer';
-    return { ...d, vence: v, estado, dias: v ? T.diffDays(todayStr, v) : null };
-  });
-}
+/** Etiqueta legible de un documento: "SOAT · ABC12D". */
+const docLabel = d => d.placa ? `${d.label} · ${d.placa}` : d.label;
 
 function clampRange(from, to) {
   const t = T.today();
@@ -155,7 +142,13 @@ async function dashboard(fromIn, toIn, sedes) {
 
   const docs = { vencidos: 0, por_vencer: 0, sin_fecha: 0 };
   const DOC_KEY = { vencido: 'vencidos', por_vencer: 'por_vencer', sin_fecha: 'sin_fecha' };
-  for (const u of users) for (const d of docStatus(u, settings, now.date)) if (DOC_KEY[d.estado]) docs[DOC_KEY[d.estado]]++;
+  const { docsBy } = await docsFor(users, settings, now.date);
+  const seen = new Set();
+  for (const u of users) for (const d of docsBy.get(u.id)) {
+    const key = d.moto_id ? `m${d.moto_id}|${d.tipo}` : `u${u.id}|${d.tipo}`;
+    if (seen.has(key)) continue; seen.add(key);
+    if (DOC_KEY[d.estado]) docs[DOC_KEY[d.estado]]++;
+  }
 
   return {
     rango: { from, to },
@@ -220,20 +213,43 @@ async function alerts(fromIn, toIn, sedes) {
       titulo: 'Documentación reportada como no vigente', detalle: `${docFails.map(labelOf).join(', ')} marcado "No Cumple".` });
   }
 
-  // 3. Documentos legales (perfil del mensajero)
+  // 3. Documentos legales: licencia (persona) y SOAT/tecnomecánica (cada moto, una sola alerta por moto)
+  const { docsBy, motosBy } = await docsFor(users, settings, now.date);
+  const motoDocs = new Map();
   for (const u of users) {
     const base = { user_id: u.id, nombre: u.full_name, placa: u.placa, sede: u.sede };
-    for (const d of docStatus(u, settings, now.date)) {
-      if (d.estado === 'vencido') push({ ...base, tipo: 'documento_vencido', severidad: 'alta', fecha: d.vence,
-        titulo: `${d.label} vencido(a)`, detalle: `Venció el ${d.vence}. No debe operar hasta renovarlo.` });
-      else if (d.estado === 'por_vencer') push({ ...base, tipo: 'documento_por_vencer', severidad: 'media', fecha: d.vence,
-        titulo: `${d.label} por vencer`, detalle: `Vence el ${d.vence}.` });
-      else if (d.estado === 'sin_fecha') push({ ...base, tipo: 'documento_sin_fecha', severidad: 'baja', fecha: null,
-        titulo: `${d.label}: sin fecha de vencimiento`, detalle: 'Registre la fecha en el perfil del mensajero para poder alertar.' });
+    for (const d of docsBy.get(u.id)) {
+      if (d.moto_id) {
+        const key = `${d.moto_id}|${d.tipo}`;
+        if (motoDocs.has(key)) { motoDocs.get(key).nombres.push(u.full_name); continue; }
+        motoDocs.set(key, { d, base: { ...base, placa: d.placa, moto_id: d.moto_id }, nombres: [u.full_name] });
+        continue;
+      }
+      pushDoc(d, base, 'Actualice la fecha en el perfil del mensajero para poder alertar.');
     }
-    if (!u.placa) push({ ...base, tipo: 'perfil_incompleto', severidad: 'baja', fecha: null, placa: null,
-      titulo: 'Perfil sin placa', detalle: 'Asigne la motocicleta al mensajero.' });
+    if (!(motosBy.get(u.id) || []).length) push({ ...base, tipo: 'perfil_incompleto', severidad: 'baja', fecha: null, placa: null,
+      titulo: 'Mensajero sin moto asignada', detalle: 'Asígnele una moto en su perfil o en la pestaña Motos.' });
   }
+  for (const { d, base, nombres } of motoDocs.values()) pushDoc(d, { ...base, nombre: nombres.join(', ') }, 'Registre la fecha en la ficha de la moto para poder alertar.');
+  function pushDoc(d, base, sinFecha) {
+    const label = docLabel(d);
+    if (d.estado === 'vencido') push({ ...base, tipo: 'documento_vencido', severidad: 'alta', fecha: d.vence,
+      titulo: `${label} vencido(a)`, detalle: `Venció el ${d.vence}. No debe operar hasta renovarlo.` });
+    else if (d.estado === 'por_vencer') push({ ...base, tipo: 'documento_por_vencer', severidad: 'media', fecha: d.vence,
+      titulo: `${label} por vencer`, detalle: `Vence el ${d.vence}.` });
+    else if (d.estado === 'sin_fecha') push({ ...base, tipo: 'documento_sin_fecha', severidad: 'baja', fecha: null,
+      titulo: `${label}: sin fecha de vencimiento`, detalle: sinFecha });
+  }
+
+  // 3b. Motos registradas por mensajeros (alquiladas/prestadas) que el admin no ha revisado
+  const p3 = [];
+  const { rows: nuevas } = await q(`
+    SELECT m.id, m.placa, m.propiedad, m.created_at::date AS fecha, s.nombre AS sede,
+      (SELECT i.full_name FROM inspections i WHERE i.moto_id=m.id ORDER BY i.id DESC LIMIT 1) AS nombre,
+      (SELECT i.user_id FROM inspections i WHERE i.moto_id=m.id ORDER BY i.id DESC LIMIT 1) AS user_id
+    FROM motos m LEFT JOIN sedes s ON s.id=m.sede_id WHERE m.por_revisar AND m.active${sedeSql('m.sede_id', sedes, p3)}`, p3);
+  for (const m of nuevas) push({ tipo: 'moto_por_revisar', severidad: 'media', fecha: m.fecha, user_id: m.user_id, nombre: m.nombre || '—', placa: m.placa, sede: m.sede, moto_id: m.id,
+    titulo: `Moto ${m.propiedad === 'alquilada' ? 'alquilada' : 'nueva'} sin revisar`, detalle: 'Un mensajero la registró al hacer la inspección. Complete sus datos, SOAT y tecnomecánica.' });
 
   // 4. Hallazgos con compromiso vencido
   const p2 = [now.date];
@@ -266,8 +282,8 @@ async function messengerProfile(uid, fromIn, toIn, sedes) {
   const now = T.bogota();
   const p0 = [uid];
   const { rows: [u] } = await q(`
-    SELECT u.id, u.username, u.full_name, u.documento, u.telefono, u.area, u.placa, u.marca, u.modelo, u.responsable,
-           u.licencia_vence, u.soat_vence, u.tecno_vence, u.active, u.last_login_at, u.created_at,
+    SELECT u.id, u.username, u.full_name, u.documento, u.telefono, u.area, u.responsable, u.foto_id,
+           u.licencia_vence, u.active, u.last_login_at, u.created_at,
            u.sede_id, s.nombre AS sede, s.hora_limite AS sede_limite, s.ciudad AS sede_ciudad,
            (u.created_at AT TIME ZONE 'America/Bogota')::date AS creado,
            to_char(u.created_at AT TIME ZONE 'America/Bogota','HH24:MI') AS creado_hhmm
@@ -276,7 +292,7 @@ async function messengerProfile(uid, fromIn, toIn, sedes) {
   if (!u) return null;
   const limite = limitOf(u, settings);
   const { rows: insp } = await q(`
-    SELECT id, fecha, hora_local, tarde, resultado, tipo_hallazgo, fallas, hallazgo, placa, observaciones
+    SELECT id, fecha, hora_local, tarde, resultado, tipo_hallazgo, fallas, hallazgo, placa, observaciones, moto_origen, foto_moto_id, foto_selfie_id
     FROM inspections WHERE user_id=$1 AND fecha BETWEEN $2 AND $3 ORDER BY fecha DESC`, [uid, from, to]);
   const byDate = new Map(insp.map(i => [i.fecha, i]));
   const dias = [];
@@ -308,10 +324,25 @@ async function messengerProfile(uid, fromIn, toIn, sedes) {
     ORDER BY (estado='Cerrado'), fecha DESC LIMIT 50`, [uid, from, to]);
   const { rows: [ult] } = await q(`SELECT max(fecha) AS f FROM inspections WHERE user_id=$1`, [uid]);
   delete u.creado_hhmm;
+  const { docsBy } = await docsFor([u], settings, now.date);
+  // Todas las asignaciones vigentes o futuras (las vencidas de los últimos 30 días también, para historial)
+  const { rows: motos } = await q(`
+    SELECT a.id AS asignacion_id, a.tipo, a.desde, a.hasta, a.principal, a.notas AS asignacion_notas,
+           m.id, m.placa, m.marca, m.modelo, m.color, m.propiedad, m.propietario, m.soat_vence, m.tecno_vence, m.foto_id, m.por_revisar, m.active,
+           (SELECT max(i.fecha) FROM inspections i WHERE i.moto_id=m.id AND i.user_id=$1) AS ultima_inspeccion
+    FROM asignaciones a JOIN motos m ON m.id=a.moto_id
+    WHERE a.user_id=$1 AND (a.hasta IS NULL OR a.hasta >= $2::date - 30)
+    ORDER BY (a.hasta IS NOT NULL AND a.hasta < $2) , a.principal DESC, (a.tipo='temporal') DESC, a.desde NULLS FIRST, a.id`, [uid, now.date]);
+  for (const m of motos) {
+    m.vigente = (!m.desde || m.desde <= now.date) && (!m.hasta || m.hasta >= now.date);
+    m.futura = !!(m.desde && m.desde > now.date);
+  }
+  const mv = motos.find(m => m.vigente) || {};
+  u.placa = mv.placa || null; u.marca = mv.marca || null; u.modelo = mv.modelo || null;
   return {
     rango: { from, to }, hoy: now, settings: { hora_limite: limite, empresa: settings.empresa },
-    usuario: u, ultima_inspeccion: ult.f,
-    documentos: docStatus(u, settings, now.date),
+    usuario: u, ultima_inspeccion: ult.f, motos,
+    documentos: docsBy.get(u.id),
     stats: { ...st, cumplimiento: pct(st.hechos, st.esperados), puntualidad: pct(st.a_tiempo, st.hechos) },
     dias, inspecciones: insp, hallazgos,
     top_fallas: [...fallas.entries()].sort((a, b) => b[1] - a[1]).map(([k, n]) => ({ key: k, label: labelOf(k), n })),
@@ -344,8 +375,14 @@ async function dailyReport(fechaIn, sedes) {
     SELECT h.id, h.placa, h.descripcion, h.tipo, h.accion_requerida, h.responsable, h.fecha_compromiso, h.estado, u.full_name
     FROM hallazgos h JOIN users u ON u.id=h.user_id WHERE h.fecha=$1${sedeSql('h.sede_id', sedes, p2)} ORDER BY h.tipo DESC, u.full_name`, p2);
   const documentos = [];
-  for (const u of users) for (const d of docStatus(u, settings, fecha))
-    if (d.estado === 'vencido' || d.estado === 'por_vencer') documentos.push({ nombre: u.full_name, placa: u.placa, ...d });
+  const { docsBy } = await docsFor(users, settings, fecha);
+  const seenDoc = new Set();
+  for (const u of users) for (const d of docsBy.get(u.id)) {
+    const key = d.moto_id ? `m${d.moto_id}|${d.tipo}` : `u${u.id}|${d.tipo}`;
+    if (seenDoc.has(key) || (d.estado !== 'vencido' && d.estado !== 'por_vencer')) continue;
+    seenDoc.add(key);
+    documentos.push({ nombre: u.full_name, ...d, placa: d.placa || u.placa });
+  }
   documentos.sort((a, b) => a.dias - b.dias);
   const count = e => filas.filter(f => f.estado === e).length;
   const limites = [...new Set(users.map(u => u.hora_limite))].sort();
@@ -364,4 +401,4 @@ async function dailyReport(fechaIn, sedes) {
   };
 }
 
-module.exports = { dashboard, alerts, docStatus, clampRange, messengerProfile, dailyReport, sedeSql, limitOf, DOCS };
+module.exports = { dashboard, alerts, clampRange, messengerProfile, dailyReport, sedeSql, limitOf, docLabel };

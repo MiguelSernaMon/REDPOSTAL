@@ -6,6 +6,7 @@ const compression = require('compression');
 const cookieParser = require('cookie-parser');
 const { migrate, pool } = require('./db');
 const { requireRole, loadUser, login, logout } = require('./auth');
+const fotos = require('./fotos');
 
 const app = express();
 app.disable('x-powered-by');
@@ -19,13 +20,15 @@ app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'same-origin');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'");
+  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'");
   next();
 });
 
 // Protección CSRF: toda escritura debe ser JSON (los formularios de otros sitios no pueden enviarlo)
 app.use('/api', (req, res, next) => {
-  if (['POST', 'PUT', 'PATCH'].includes(req.method) && !req.is('application/json'))
+  // Las fotos se suben como imagen binaria (un formulario de otro sitio tampoco puede enviar ese tipo)
+  const isPhoto = req.method === 'POST' && req.path === '/fotos' && req.is(['image/*', 'application/octet-stream']);
+  if (['POST', 'PUT', 'PATCH'].includes(req.method) && !isPhoto && !req.is('application/json'))
     return res.status(415).json({ error: 'Content-Type debe ser application/json' });
   res.setHeader('Cache-Control', 'no-store');
   next();
@@ -38,6 +41,7 @@ app.get('/healthz', async (req, res) => {
 
 app.post('/api/login', login);
 app.post('/api/logout', logout);
+app.use('/api/fotos', fotos.router(requireRole(null)));
 app.use('/api/admin', requireRole('admin'), require('./routes-admin'));
 app.use('/api', requireRole('mensajero'), require('./routes-mensajero'));
 
@@ -73,6 +77,10 @@ const PORT = Number(process.env.PORT || 3000);
     }
   }
   const server = app.listen(PORT, () => console.log(`Servidor en puerto ${PORT}`));
+  // Limpieza de fotos sin usar (y antiguas, si se configuró) cada 6 horas
+  setTimeout(fotos.cleanup, 60e3);
+  const cleanTimer = setInterval(fotos.cleanup, 6 * 3600e3);
+  cleanTimer.unref();
   const stop = () => server.close(() => pool.end().then(() => process.exit(0)));
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);

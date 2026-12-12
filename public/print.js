@@ -48,7 +48,7 @@
     // Reparte grupos en dos columnas equilibradas
     const total = META.checks.length + groups.length; let acc = 0; const left = [], right = [];
     for (const g of groups) { (acc < total / 2 ? left : right).push(g); acc += g.items.length + 1; }
-    const tbl = gs => `<table class="g"><thead><tr><th>Ítem</th><th style="width:15%" class="c">Cumple</th><th style="width:15%" class="c">No cumple</th><th style="width:11%" class="c">N/A</th></tr></thead><tbody>
+    const tbl = gs => `<table class="g chk"><thead><tr><th>Ítem</th><th style="width:15%" class="c">Cumple</th><th style="width:13%" class="c">No</th><th style="width:11%" class="c">N/A</th></tr></thead><tbody>
       ${gs.map(g => `<tr class="grp"><td colspan="4">${esc(g.name)}</td></tr>${g.items.map(c => {
         const v = i.checks[c.key];
         return `<tr><td>${esc(c.label)}${c.critical ? '<span class="crit">CRÍTICO</span>' : ''}</td>
@@ -57,24 +57,26 @@
           <td class="c ${v === 'No Aplica' ? 'a' : ''}">${v === 'No Aplica' ? '<span class="mk">—</span>' : ''}</td></tr>`;
       }).join('')}`).join('')}</tbody></table>`;
     const h = i.hallazgos[0];
+    const ORI = { temporal: 'Moto por días (alquiler/préstamo)', otra: 'Otra moto (registrada por el mensajero)' };
+    const fotos = [[i.foto_moto_id, 'Moto'], [i.foto_selfie_id, 'Mensajero'], ...(i.fotos_dano || []).map(f => [f, 'Daño'])].filter(x => x[0]);
     document.title = `Inspección ${i.placa} ${i.fecha}`;
     return `${header('Inspección preoperacional de motocicletas', 'Anexo 1 · Formato de inspección preoperacional', [
       ['N.º', String(i.id).padStart(6, '0')], ['Fecha', fF(i.fecha)], ['Hora', `${h12(i.hora_local)} ${i.tarde ? pl('Tarde') : pl('A tiempo')}`]])}
       <table class="kv"><tr><td class="k">Colaborador</td><td>${esc(i.full_name)}</td><td class="k">Documento</td><td>${esc(i.documento || '—')}</td></tr>
         <tr><td class="k">Sede</td><td>${esc(i.sede || '—')}${i.sede_ciudad ? ' · ' + esc(i.sede_ciudad) : ''}</td><td class="k">Área / Proceso</td><td>${esc(i.area || '—')}</td></tr>
         <tr><td class="k">Teléfono</td><td>${esc(i.telefono || '—')}</td><td class="k">Usuario</td><td>${esc(i.username || '—')}</td></tr>
-        <tr><td class="k">Placa</td><td><span class="plate">${esc(i.placa)}</span></td><td class="k">Marca / Modelo</td><td>${esc(i.marca || '—')} ${i.modelo ? '· ' + esc(i.modelo) : ''}</td></tr></table>
+        <tr><td class="k">Placa</td><td><span class="plate">${esc(i.placa)}</span></td><td class="k">Marca / Modelo</td><td>${ORI[i.moto_origen] ? '<b>' + ORI[i.moto_origen] + '</b> · ' : ''}${esc(i.marca || '—')} ${i.modelo ? '· ' + esc(i.modelo) : ''}</td></tr></table>
       <div class="res ${resClass(i.resultado)}"><b>${esc(i.resultado.toUpperCase())}</b><span class="al">${esc(i.alerta || '')}${i.criticas.length ? `<br><b style="font-size:9pt">Fallas críticas:</b> ${i.criticas.map(k => esc(labelOf(k))).join(', ')}` : ''}</span></div>
       <h2>Verificación</h2>
       <div class="two">${tbl(left)}${tbl(right)}</div>
       <h2>Hallazgos y observaciones</h2>
-      <table class="kv"><tr><td class="k">Hallazgo identificado</td><td colspan="3">${esc(i.hallazgo || 'Sin hallazgos')}</td></tr>
+      ${fotos.length ? `<div class="hf"><div>` : ''}<table class="kv"><tr><td class="k">Hallazgo identificado</td><td colspan="3">${esc(i.hallazgo || 'Sin hallazgos')}</td></tr>
         <tr><td class="k">Tipo de hallazgo</td><td>${esc(i.tipo_hallazgo)}</td><td class="k">Responsable de inspección</td><td>${esc(i.responsable || '—')}</td></tr>
         <tr><td class="k">Observaciones</td><td colspan="3">${esc(i.observaciones || '—')}</td></tr>
         ${h ? `<tr><td class="k">Acción requerida</td><td colspan="3">${esc(h.accion_requerida || '—')}</td></tr>
-        <tr><td class="k">Fecha compromiso</td><td>${fF(h.fecha_compromiso)}</td><td class="k">Estado del hallazgo</td><td>${pl(h.estado)}</td></tr>` : ''}</table>
+        <tr><td class="k">Fecha compromiso</td><td>${fF(h.fecha_compromiso)}</td><td class="k">Estado del hallazgo</td><td>${pl(h.estado)}</td></tr>` : ''}</table>${fotos.length ? `</div><div><div class="fotos">${fotos.map(([fid, cap]) => `<figure><img src="/api/fotos/${fid}" alt=""><figcaption>${cap}</figcaption></figure>`).join('')}</div></div></div>` : ''}
       <div class="crit-txt"><b>Criterios:</b> <b>Apto</b>: todas las verificaciones cumplen y no hay hallazgos críticos. <b>Apto con observaciones</b>: hallazgos menores que no afectan directamente la seguridad. <b>No apto</b>: frenos defectuosos, llantas en mal estado, luces principales fuera de servicio, casco deteriorado, documentación vencida o hallazgo crítico.</div>
-      <div class="sig"><div>${esc(i.full_name)}<small>Colaborador · ${esc(i.documento ? 'CC ' + i.documento : '')}</small></div><div>${esc(i.responsable || '&nbsp;')}<small>Responsable de inspección</small></div></div>
+      <div class="sig" style="margin-top:${fotos.length ? 10 : 28}px"><div>${esc(i.full_name)}<small>Colaborador · ${esc(i.documento ? 'CC ' + i.documento : '')}</small></div><div>${esc(i.responsable || '&nbsp;')}<small>Responsable de inspección</small></div></div>
       ${footer(`Registrado electrónicamente el ${esc(i.registrado)} (hora Colombia)`)}`;
   }
 
@@ -101,7 +103,7 @@
         ${d.hallazgos.map(h => `<tr><td>${esc(h.full_name)}</td><td>${esc(h.placa || '')}</td><td>${esc(h.descripcion)}</td><td>${pl(h.tipo)}</td><td>${esc(h.accion_requerida || '')}</td><td>${esc(h.responsable || '')}</td><td>${fF(h.fecha_compromiso)}</td><td>${pl(h.estado)}</td></tr>`).join('')}</tbody></table>`
         : '<div class="box muted">Sin hallazgos registrados este día.</div>'}
       ${d.documentos.length ? `<h2>Documentos legales vencidos o por vencer</h2><table class="g"><thead><tr><th>Mensajero</th><th style="width:10%">Placa</th><th>Documento</th><th style="width:13%">Vence</th><th style="width:22%">Estado</th></tr></thead><tbody>
-        ${d.documentos.map(x => `<tr><td>${esc(x.nombre)}</td><td>${esc(x.placa || '')}</td><td>${esc(x.label)}</td><td>${fF(x.vence)}</td><td>${x.estado === 'vencido' ? `<span class="pl p-bad">Vencido hace ${-x.dias} días</span>` : `<span class="pl p-warn">Vence en ${x.dias} días</span>`}</td></tr>`).join('')}</tbody></table>` : ''}
+        ${d.documentos.map(x => `<tr><td>${esc(x.nombre)}</td><td>${esc(x.placa || '')}</td><td>${esc(x.label)}${x.tipo !== 'licencia' && x.placa ? ' · ' + esc(x.placa) : ''}</td><td>${fF(x.vence)}</td><td>${x.estado === 'vencido' ? `<span class="pl p-bad">Vencido hace ${-x.dias} días</span>` : `<span class="pl p-warn">Vence en ${x.dias} días</span>`}</td></tr>`).join('')}</tbody></table>` : ''}
       <h2>Observaciones de la revisión</h2><div class="box" style="min-height:50px"></div>
       <div class="sig"><div>&nbsp;<small>Revisado por</small></div><div>&nbsp;<small>Cargo / Firma</small></div></div>
       ${footer()}`;
@@ -123,7 +125,11 @@
         <tr><td class="k">Placa</td><td>${u.placa ? `<span class="plate">${esc(u.placa)}</span>` : '—'}</td><td class="k">Marca</td><td>${esc(u.marca || '—')}</td><td class="k">Modelo</td><td>${esc(u.modelo || '—')}</td></tr></table>
       <h2>Documentos legales</h2>
       <table class="g"><thead><tr><th>Documento</th><th style="width:20%">Vencimiento</th><th style="width:30%">Estado</th></tr></thead><tbody>
-        ${p.documentos.map(d => `<tr><td>${esc(d.label)}</td><td>${fF(d.vence)}</td><td>${docTxt(d)}</td></tr>`).join('')}</tbody></table>
+        ${p.documentos.map(d => `<tr><td>${esc(d.label)}${d.placa ? ' · <b>' + esc(d.placa) + '</b>' : ''}</td><td>${fF(d.vence)}</td><td>${docTxt(d)}</td></tr>`).join('')}</tbody></table>
+      ${p.motos.length ? `<h2>Motos</h2><table class="g"><thead><tr><th style="width:13%">Placa</th><th>Marca / modelo</th><th style="width:18%">Propiedad</th><th style="width:28%">Uso</th></tr></thead><tbody>
+        ${p.motos.map(m => `<tr><td><span class="plate">${esc(m.placa)}</span></td><td>${esc([m.marca, m.modelo].filter(Boolean).join(' ') || '—')}</td>
+          <td>${{ propia: 'Del mensajero', empresa: 'De la empresa', alquilada: 'Alquilada' }[m.propiedad] || ''}${m.propietario ? '<div class="small muted">' + esc(m.propietario) + '</div>' : ''}</td>
+          <td>${m.tipo === 'temporal' ? `Por días: ${fF(m.desde)} a ${fF(m.hasta)}` : m.principal ? 'Fija · principal' : 'Fija'}</td></tr>`).join('')}</tbody></table>` : ''}
       <h2>Indicadores del periodo</h2>
       ${kp([[pct(s.cumplimiento), `Cumplimiento (${s.hechos}/${s.esperados})`, tone(s.cumplimiento)], [pct(s.puntualidad), 'Puntualidad', tone(s.puntualidad)], [s.faltantes, 'Días sin diligenciar', s.faltantes ? 'bad' : 'ok'],
         [s.tardios, 'Tardías', s.tardios ? 'warn' : ''], [s.aptos, 'Aptas', 'ok'], [s.observaciones, 'Con observaciones', s.observaciones ? 'warn' : ''], [s.no_aptos, 'NO aptas', s.no_aptos ? 'bad' : 'ok']])}
@@ -185,7 +191,12 @@
       META = await api('/api/admin/meta');
       $('doc').innerHTML = await t[1]();
       $('tbTitle').textContent = t[0];
-      if (P.auto !== '0') setTimeout(() => window.print(), 350);
+      // Espera a que carguen las fotos (máx. 5 s) antes de abrir la impresión
+      await Promise.race([
+        Promise.all([...document.images].map(im => im.complete ? 0 : new Promise(r => { im.onload = im.onerror = r; }))),
+        new Promise(r => setTimeout(r, 5000)),
+      ]);
+      if (P.auto !== '0') setTimeout(() => window.print(), 250);
     } catch (e) {
       $('doc').outerHTML = `<div class="err"><b>No se pudo generar el documento</b><p>${esc(e.message)}</p></div>`;
       $('tbTitle').textContent = 'Error';

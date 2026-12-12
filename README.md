@@ -14,6 +14,20 @@ App web para que los mensajeros diligencien a diario el **ANEXO 1 – Formato de
 - En la barra superior hay un **selector de sede**: "Todas las sedes" muestra el consolidado con el comparativo entre sedes, y al elegir una sede se filtran el resumen, las alertas, las listas, las impresiones y la exportación a Excel.
 - Al actualizar desde la versión anterior, la migración crea la sede **"Sede principal"** y asigna ahí todos los mensajeros e inspecciones existentes.
 
+## Motos y fotos
+
+- **Motos como registro propio** (pestaña 🏍 Motos): placa, marca, modelo, color, de quién es (del mensajero, de la empresa o alquilada), dueño o arrendador, **SOAT y tecnomecánica** (son de la moto, no de la persona), foto y sede.
+- **Un mensajero puede tener varias motos.** Cada asignación puede ser:
+  - **Fija**: su moto de todos los días. Una de ellas es la *principal* y sale seleccionada primero.
+  - **Por días**: alquiler o préstamo con fecha *desde* y *hasta*. Fuera de esas fechas no aparece.
+- Al hacer la inspección, el mensajero **elige la moto del día** entre las suyas. Si usa una que no tiene asignada, toca **"Otra moto"** y escribe la placa (alquilada o prestada). La moto queda creada **"por revisar"** y sale una alerta para que el admin complete sus documentos.
+- **Fotos en la inspección**: de la moto, del mensajero (selfie) y hasta 3 de lo que está malo. Las dos primeras pueden ser obligatorias o no (en Ajustes).
+- **Fotos de perfil**: del mensajero y de cada moto. La primera selfie queda como foto del mensajero si no tenía.
+- Las fotos se **comprimen en el celular** (máx. 1024 px, ~80–200 KB) y se suben apenas se toman. Si no hay señal, quedan guardadas en el teléfono y se suben al enviar.
+- Se guardan en **PostgreSQL** (tabla `fotos`), así que entran en los respaldos de la base de datos y funcionan con varias réplicas. Cada foto solo la ven quien la subió y los administradores de su sede.
+- Espacio aproximado: 2 fotos × 100 mensajeros × 25 días ≈ 0,5 GB al mes. En **Ajustes** se puede indicar que las fotos de inspecciones con más de *N* meses se borren solas (0 = nunca). Las fotos de perfil y de las motos no se borran.
+- Al actualizar, la migración 3 pasa la placa, el SOAT y la tecnomecánica que estaban en el perfil de cada mensajero a la nueva tabla de motos y se los asigna como moto fija principal.
+
 ## Reglas de negocio (tomadas del formato)
 
 | Resultado | Cuándo |
@@ -108,5 +122,7 @@ src/analytics.js         KPIs y alertas
 src/routes-mensajero.js  API del mensajero
 src/routes-admin.js      API del administrador
 src/export.js            exportación a Excel
+src/motos.js             motos, asignaciones y documentos por moto
+src/fotos.js             subida, lectura con permisos y limpieza de fotos
 public/                  login, formulario móvil (m.*) y panel (admin.*)
 ```

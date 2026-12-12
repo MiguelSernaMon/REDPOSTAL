@@ -56,12 +56,30 @@
       if (!gmap[g]) { gmap[g] = []; groups.push(g); }
       gmap[g].push(CHECKS[i]);
     }
-    html += '<section class="card"><h2><span class="n">1</span>Mi moto</h2>' +
-      '<div class="row3">' +
-      '<label class="f"><span>Placa *</span><input type="text" name="placa" value="' + esc(u.placa) + '" autocapitalize="characters" maxlength="10" required></label>' +
-      '<label class="f"><span>Marca</span><input type="text" name="marca" value="' + esc(u.marca) + '" maxlength="40"></label>' +
-      '<label class="f"><span>Modelo</span><input type="text" name="modelo" value="' + esc(u.modelo) + '" maxlength="40" inputmode="numeric"></label>' +
-      '</div>' + (u.area ? '<div class="muted small">Área / Proceso: ' + esc(u.area) + '</div>' : '') + '</section>';
+    var motos = ME.motos || [];
+    html += '<section class="card" id="motoSec"><h2><span class="n">1</span>¿Qué moto usas hoy?</h2>' +
+      (motos.length ? '' : '<div class="banner b-info small" style="margin-top:0">No tienes moto asignada. Toca <b>Otra moto</b> y escribe la placa.</div>') +
+      '<div class="motos">' + motos.map(function (m) {
+        var tag = m.tipo === 'temporal' ? '<span class="mtag t">' + (m.propiedad === 'alquilada' ? 'Alquilada' : 'Prestada') + ' hasta ' + fmtFecha(m.hasta) + '</span>'
+          : m.principal && motos.length > 1 ? '<span class="mtag">Principal</span>' : '';
+        return '<input type="radio" name="moto" id="mo_' + m.id + '" value="' + m.id + '">' +
+          '<label class="mcard" for="mo_' + m.id + '">' +
+          (m.foto_id ? '<img class="mimg" src="/api/fotos/' + m.foto_id + '" alt="" loading="lazy">' : '<span class="mimg ph">🏍️</span>') +
+          '<span class="minfo"><span class="plate-s">' + esc(m.placa) + '</span><span class="mname">' + esc([m.marca, m.modelo].filter(Boolean).join(' ') || 'Moto') + '</span>' + tag + '</span>' +
+          '<span class="mchk">✓</span></label>';
+      }).join('') +
+      '<input type="radio" name="moto" id="mo_otra" value="otra"><label class="mcard otra" for="mo_otra"><span class="mimg ph">➕</span>' +
+      '<span class="minfo"><b>Otra moto</b><span class="mname">Alquilada o prestada</span></span><span class="mchk">✓</span></label>' +
+      '</div>' +
+      '<div id="otraBox" class="hidden" style="margin-top:10px">' +
+      '<label class="f"><span>Placa *</span><input type="text" name="o_placa" autocapitalize="characters" maxlength="8" placeholder="ABC12D"></label>' +
+      '<div class="row2"><label class="f"><span>Marca</span><input type="text" name="o_marca" maxlength="40"></label>' +
+      '<label class="f"><span>Modelo</span><input type="text" name="o_modelo" maxlength="40" inputmode="numeric"></label></div>' +
+      '<div class="seg" style="grid-template-columns:1fr 1fr;margin-bottom:10px">' +
+      '<input type="radio" name="o_tipo" id="ot_a" value="alquilada" checked><label class="m" for="ot_a">Alquilada</label>' +
+      '<input type="radio" name="o_tipo" id="ot_p" value="prestada"><label class="a" for="ot_p">Prestada</label></div>' +
+      '<label class="f"><span>¿De quién es? (opcional)</span><input type="text" name="o_prop" maxlength="120" placeholder="Nombre del dueño o empresa"></label>' +
+      '</div>' + (u.area ? '<div class="muted small" style="margin-top:8px">Área / Proceso: ' + esc(u.area) + '</div>' : '') + '</section>';
 
     for (i = 0; i < groups.length; i++) {
       var items = gmap[groups[i]];
@@ -79,6 +97,14 @@
       html += '</section>';
     }
     var nx = groups.length + 2;
+    html += '<section class="card" id="fotoSec"><h2><span class="n">' + nx + '</span>Fotos</h2>' +
+      '<div class="phgrid"><div class="phs" id="ph_moto"></div><div class="phs" id="ph_selfie"></div></div>' +
+      '<div id="ph_dano" class="hidden"></div>' +
+      '<input type="file" accept="image/*" capture="environment" id="in_moto" class="hfile">' +
+      '<input type="file" accept="image/*" capture="user" id="in_selfie" class="hfile">' +
+      '<input type="file" accept="image/*" capture="environment" id="in_dano" class="hfile">' +
+      '</section>';
+    nx++;
     html += '<section class="card" id="hallSec"><h2><span class="n">' + nx + '</span>Hallazgos</h2>' +
       '<div id="fallas" class="muted small" style="margin-bottom:8px">Sin hallazgos por ahora.</div>' +
       '<div id="tipoBox" class="hidden"><div class="small muted" style="margin-bottom:4px">Tipo de hallazgo</div>' +
@@ -96,6 +122,14 @@
     f.classList.remove('hidden');
     $('foot').classList.remove('hidden');
     restoreDraft();
+    if (!f.querySelector('input[name=moto]:checked')) {
+      var first = motos.length === 1 ? $('mo_' + motos[0].id) : !motos.length ? $('mo_otra') : null;
+      if (!first) for (var p = 0; p < motos.length; p++) if (motos[p].principal) first = $('mo_' + motos[p].id);
+      if (first) first.checked = true;
+    }
+    ['moto', 'selfie', 'dano'].forEach(function (k) {
+      $('in_' + k).addEventListener('change', function (e) { var fl = e.target.files && e.target.files[0]; e.target.value = ''; if (fl) takePhoto(k, fl); });
+    });
     f.addEventListener('change', onChange);
     f.addEventListener('input', debounce(saveDraft, 400));
     f.addEventListener('click', function (e) {
@@ -118,8 +152,11 @@
       if (sel) { checks[CHECKS[i].key] = sel.value; answered++; }
     }
     var tipo = f.querySelector('input[name="tipo"]:checked');
+    var mo = f.querySelector('input[name="moto"]:checked'), ot = f.querySelector('input[name="o_tipo"]:checked');
     return {
-      placa: f.placa.value.trim().toUpperCase(), marca: f.marca.value.trim(), modelo: f.modelo.value.trim(),
+      moto: mo ? mo.value : '',
+      otra_moto: { placa: f.o_placa.value.replace(/[^A-Za-z0-9]/g, '').toUpperCase(), marca: f.o_marca.value.trim(), modelo: f.o_modelo.value.trim(),
+        alquilada: !ot || ot.value === 'alquilada', propietario: f.o_prop.value.trim() },
       checks: checks, answered: answered, tipo_hallazgo: tipo ? tipo.value : 'No Aplica',
       hallazgo: f.hallazgo.value.trim(), observaciones: f.observaciones.value.trim(), responsable: f.responsable.value.trim()
     };
@@ -158,6 +195,10 @@
     $('res').className = 'pill ' + (done ? pillFor(ev.resultado) : 'p-na');
     $('res').textContent = done ? ev.resultado.toUpperCase() : 'Faltan ' + (CHECKS.length - d.answered);
     for (var i = 0; i < CHECKS.length; i++) if (d.checks[CHECKS[i].key]) $('row_' + CHECKS[i].key).classList.remove('miss');
+    $('otraBox').classList.toggle('hidden', d.moto !== 'otra');
+    if (d.moto) $('motoSec').classList.remove('miss');
+    SHOW_DANO = ev.fallas.length > 0;
+    renderPhotos();
     if (ev.fallas.length) {
       $('fallas').innerHTML = '<b style="color:var(--bad)">No cumple:</b> ' + ev.fallas.map(function (c) { return esc(c.label); }).join(', ');
       $('tipoBox').classList.remove('hidden');
@@ -168,17 +209,109 @@
     saveDraft();
   }
 
+  // ---------- Fotos: se comprimen en el celular (máx. 1024 px) y se suben al tomarlas ----------
+  var PH = { moto: null, selfie: null, dano: [] }, SHOW_DANO = false;
+  var PH_TXT = { moto: ['📷', 'Foto de la moto', 'Que se vea la placa'], selfie: ['🤳', 'Tu foto', 'Una foto de tu cara'] };
+  function phId(x) { return x && x.id ? x.id : null; }
+  function phDraft(x) { return x ? (x.id ? { id: x.id } : { data: x.data }) : null; }
+  function phLoad(x, tipo) { return x && (x.id || x.data) ? { id: x.id || null, data: x.data || null, tipo: tipo } : null; }
+  function phSrc(x) { return x.data || '/api/fotos/' + x.id; }
+
+  function compress(file, cb) {
+    var url = (window.URL || window.webkitURL).createObjectURL(file), img = new Image();
+    img.onload = function () {
+      try {
+        var max = 1024, w = img.naturalWidth || img.width, h = img.naturalHeight || img.height, k = Math.min(1, max / Math.max(w, h));
+        var c = document.createElement('canvas'); c.width = Math.round(w * k); c.height = Math.round(h * k);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        (window.URL || window.webkitURL).revokeObjectURL(url);
+        cb(null, c.toDataURL('image/jpeg', 0.62));
+      } catch (e) { cb(e); }
+    };
+    img.onerror = function () { cb(new Error('No se pudo leer la foto')); };
+    img.src = url;
+  }
+  function toBlob(dataUrl) {
+    var b = atob(dataUrl.split(',')[1]), a = new Uint8Array(b.length);
+    for (var i = 0; i < b.length; i++) a[i] = b.charCodeAt(i);
+    return new Blob([a], { type: 'image/jpeg' });
+  }
+  function upload(x) {
+    if (x.id) return Promise.resolve(x);
+    if (x.p) return x.p;
+    x.err = false; x.p = fetch('/api/fotos?tipo=' + x.tipo, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'image/jpeg' }, body: toBlob(x.data) })
+      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || 'No se pudo subir la foto'); return j; }); })
+      .then(function (j) { x.id = j.id; x.p = null; renderPhotos(); saveDraft(); return x; },
+        function (e) { x.p = null; x.err = true; renderPhotos(); throw e; });
+    renderPhotos();
+    return x.p;
+  }
+  function uploadPending() {
+    var list = [PH.moto, PH.selfie].concat(SHOW_DANO ? PH.dano : []).filter(function (x) { return x && !x.id; });
+    return list.reduce(function (p, x) { return p.then(function () { return upload(x); }); }, Promise.resolve());
+  }
+  function takePhoto(kind, file) {
+    toast('Procesando foto…', 1200);
+    compress(file, function (err, data) {
+      if (err) return uiDialog({ tone: 'warn', title: 'No se pudo usar la foto', message: 'Intenta tomarla otra vez.', cancelText: null, confirmText: 'Entendido' });
+      var x = { data: data, id: null, tipo: kind };
+      if (kind === 'dano') { if (PH.dano.length >= 3) return toast('Máximo 3 fotos del daño'); PH.dano.push(x); }
+      else { PH[kind] = x; $('ph_' + kind).classList.remove('miss'); }
+      renderPhotos(); saveDraft();
+      upload(x).catch(function () { /* se reintenta al enviar */ });
+    });
+  }
+  function slotHtml(kind, x, req) {
+    var t = PH_TXT[kind];
+    if (!x) return '<label for="in_' + kind + '" class="phbtn"><span class="phi">' + t[0] + '</span><b>' + t[1] + (req ? ' *' : '') + '</b><span class="small muted">' + t[2] + '</span></label>';
+    var st = x.id ? '<span class="phst ok">✓ Guardada</span>' : x.err ? '<span class="phst bad">Sin señal · se sube al enviar</span>' : '<span class="phst">Subiendo…</span>';
+    return '<label for="in_' + kind + '" class="phimg"><img src="' + phSrc(x) + '" alt=""><span class="phcap">' + t[1] + '</span></label>' + st +
+      '<label for="in_' + kind + '" class="phchg">Cambiar</label>';
+  }
+  function renderPhotos() {
+    if (!$('ph_moto')) return;
+    $('ph_moto').innerHTML = slotHtml('moto', PH.moto, ME.fotos.moto);
+    $('ph_selfie').innerHTML = slotHtml('selfie', PH.selfie, ME.fotos.selfie);
+    var dz = $('ph_dano');
+    dz.classList.toggle('hidden', !SHOW_DANO);
+    dz.innerHTML = '<div class="small" style="margin:12px 0 6px"><b>Fotos de lo que está malo</b> <span class="muted">(opcional, hasta 3)</span></div><div class="phrow">' +
+      PH.dano.map(function (x, i) {
+        return '<span class="phmini"><img src="' + phSrc(x) + '" alt=""><button type="button" class="phx" data-rm="' + i + '" aria-label="Quitar">✕</button>' +
+          (x.id ? '' : '<i>' + (x.err ? '!' : '…') + '</i>') + '</span>';
+      }).join('') + (PH.dano.length < 3 ? '<label for="in_dano" class="phadd">＋<span>Agregar</span></label>' : '') + '</div>';
+    var rms = dz.querySelectorAll('[data-rm]');
+    for (var i = 0; i < rms.length; i++) rms[i].onclick = function () { PH.dano.splice(Number(this.getAttribute('data-rm')), 1); renderPhotos(); saveDraft(); };
+  }
+  function needPhoto(kind, msg) {
+    toast(msg); $('ph_' + kind).classList.add('miss'); $('fotoSec').scrollIntoView({ block: 'center' });
+  }
+
   // ---------- Borrador local (por si se cae la señal) ----------
   function saveDraft() {
     if (!DRAFT_KEY) return;
-    try { var d = collect(); delete d.answered; d.tipo_manual = manualTipo; localStorage.setItem(DRAFT_KEY, JSON.stringify(d)); } catch (e) { }
+    var d = collect(); delete d.answered; d.tipo_manual = manualTipo;
+    d.fotos = { moto: phDraft(PH.moto), selfie: phDraft(PH.selfie), dano: PH.dano.map(phDraft) };
+    try { localStorage.setItem(DRAFT_KEY, JSON.stringify(d)); }
+    catch (e) { // sin espacio: guarda sin las imágenes pendientes
+      try { d.fotos = { moto: phId(PH.moto), selfie: phId(PH.selfie), dano: PH.dano.map(phId) }; localStorage.setItem(DRAFT_KEY, JSON.stringify(d)); } catch (e2) { }
+    }
   }
   function restoreDraft() {
     var raw; try { raw = localStorage.getItem(DRAFT_KEY); } catch (e) { }
     if (!raw) return;
     try {
       var d = JSON.parse(raw), f = $('form');
-      ['placa', 'marca', 'modelo', 'hallazgo', 'observaciones', 'responsable'].forEach(function (k) { if (d[k]) f[k].value = d[k]; });
+      ['hallazgo', 'observaciones', 'responsable'].forEach(function (k) { if (d[k]) f[k].value = d[k]; });
+      if (d.moto && $(d.moto === 'otra' ? 'mo_otra' : 'mo_' + d.moto)) $(d.moto === 'otra' ? 'mo_otra' : 'mo_' + d.moto).checked = true;
+      if (d.otra_moto) {
+        f.o_placa.value = d.otra_moto.placa || ''; f.o_marca.value = d.otra_moto.marca || ''; f.o_modelo.value = d.otra_moto.modelo || '';
+        f.o_prop.value = d.otra_moto.propietario || ''; $(d.otra_moto.alquilada === false ? 'ot_p' : 'ot_a').checked = true;
+      }
+      if (d.fotos) {
+        PH.moto = phLoad(d.fotos.moto, 'moto'); PH.selfie = phLoad(d.fotos.selfie, 'selfie');
+        PH.dano = (d.fotos.dano || []).map(function (x) { return phLoad(x, 'dano'); }).filter(Boolean);
+        [PH.moto, PH.selfie].concat(PH.dano).forEach(function (x) { if (x && !x.id) upload(x).catch(function () { }); });
+      }
       for (var k in d.checks) { var el = $('c_' + k + '_' + ({ 'Cumple': 'c', 'No Cumple': 'x', 'No Aplica': 'a' })[d.checks[k]]); if (el) el.checked = true; }
       if (d.tipo_manual === 'Crítico' || d.tipo_manual === 'Menor') manualTipo = d.tipo_manual;
     } catch (e) { }
@@ -191,7 +324,8 @@
   function submit() {
     if (sending) return;
     var d = collect();
-    if (!d.placa) { toast('Escribe la placa'); $('form').placa.focus(); return; }
+    if (!d.moto) { toast('Elige la moto que usas hoy'); $('motoSec').classList.add('miss'); $('motoSec').scrollIntoView({ block: 'start' }); return; }
+    if (d.moto === 'otra' && d.otra_moto.placa.length < 5) { toast('Escribe la placa de la moto'); $('form').o_placa.focus(); return; }
     if (d.answered < CHECKS.length) {
       var first = null;
       for (var i = 0; i < CHECKS.length; i++) if (!d.checks[CHECKS[i].key]) { $('row_' + CHECKS[i].key).classList.add('miss'); if (!first) first = $('row_' + CHECKS[i].key); }
@@ -199,6 +333,8 @@
       first.scrollIntoView({ block: 'center' });
       return;
     }
+    if (ME.fotos.moto && !PH.moto) return needPhoto('moto', 'Falta la foto de la moto');
+    if (ME.fotos.selfie && !PH.selfie) return needPhoto('selfie', 'Falta tu foto');
     var ev = evaluate(d);
     if (ev.resultado === 'No Apto') {
       return uiDialog({
@@ -214,7 +350,14 @@
   function send(d) {
     sending = true; $('send').disabled = true; $('send').textContent = 'Enviando…';
     delete d.answered;
-    api('POST', '/api/inspecciones', d).then(function (j) {
+    uploadPending().then(function () {
+      var body = {
+        checks: d.checks, tipo_hallazgo: d.tipo_hallazgo, hallazgo: d.hallazgo, observaciones: d.observaciones, responsable: d.responsable,
+        moto_id: d.moto !== 'otra' ? Number(d.moto) : null, otra_moto: d.moto === 'otra' ? d.otra_moto : null,
+        foto_moto_id: phId(PH.moto), foto_selfie_id: phId(PH.selfie), fotos_dano: SHOW_DANO ? PH.dano.map(phId).filter(Boolean) : []
+      };
+      return api('POST', '/api/inspecciones', body);
+    }).then(function (j) {
       clearDrafts(); showDone(j.inspeccion, false, j.fallas);
     }).catch(function (e) {
       if (e.status === 409 && e.data && e.data.inspeccion) { clearDrafts(); return showDone(e.data.inspeccion, true); }

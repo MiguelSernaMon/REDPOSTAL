@@ -28,6 +28,9 @@ const DEFAULT_SETTINGS = {
   dias_no_laborales: [],         // fechas adicionales sin operación
   dias_aviso_docs: 30,           // aviso de documentos por vencer
   dias_compromiso_menor: 3,      // plazo por defecto para hallazgos menores
+  foto_moto_obligatoria: true,   // la inspección exige foto de la moto
+  selfie_obligatoria: true,      // la inspección exige foto del mensajero
+  meses_fotos: 0,                // borrar fotos de inspecciones más viejas que N meses (0 = nunca)
 };
 
 // Migraciones versionadas. Agregue nuevas al final, nunca edite las existentes.
@@ -152,6 +155,74 @@ const MIGRATIONS = [
    CREATE INDEX users_sede_idx ON users (sede_id);
    CREATE INDEX inspections_sede_fecha_idx ON inspections (sede_id, fecha);
    CREATE INDEX hallazgos_sede_idx ON hallazgos (sede_id);`,
+
+  // 3. Fotos, motos y asignaciones (un mensajero puede tener varias motos, fijas o temporales/alquiladas)
+  `CREATE TABLE fotos (
+     id         BIGSERIAL PRIMARY KEY,
+     mime       TEXT NOT NULL,
+     data       BYTEA NOT NULL,
+     bytes      INTEGER NOT NULL,
+     tipo       TEXT NOT NULL,            -- moto | selfie | dano | perfil | moto_registro
+     user_id    INTEGER,                  -- quién la subió
+     sede_id    INTEGER,                  -- para permisos de lectura
+     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+   );
+   CREATE INDEX fotos_user_idx ON fotos (user_id, created_at);
+   CREATE INDEX fotos_created_idx ON fotos (created_at);
+
+   CREATE TABLE motos (
+     id          SERIAL PRIMARY KEY,
+     placa       TEXT NOT NULL,
+     marca       TEXT,
+     modelo      TEXT,
+     color       TEXT,
+     propiedad   TEXT NOT NULL DEFAULT 'propia' CHECK (propiedad IN ('propia','empresa','alquilada')),
+     propietario TEXT,
+     soat_vence  DATE,
+     tecno_vence DATE,
+     foto_id     BIGINT REFERENCES fotos(id) ON DELETE SET NULL,
+     sede_id     INTEGER REFERENCES sedes(id),
+     notas       TEXT,
+     por_revisar BOOLEAN NOT NULL DEFAULT FALSE, -- registrada por un mensajero, falta que el admin la complete
+     active      BOOLEAN NOT NULL DEFAULT TRUE,
+     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+   );
+   CREATE UNIQUE INDEX motos_placa_uq ON motos (upper(placa));
+   CREATE INDEX motos_sede_idx ON motos (sede_id);
+
+   CREATE TABLE asignaciones (
+     id         SERIAL PRIMARY KEY,
+     user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+     moto_id    INTEGER NOT NULL REFERENCES motos(id) ON DELETE CASCADE,
+     tipo       TEXT NOT NULL DEFAULT 'fija' CHECK (tipo IN ('fija','temporal')),
+     desde      DATE,
+     hasta      DATE,
+     principal  BOOLEAN NOT NULL DEFAULT FALSE,
+     notas      TEXT,
+     created_by INTEGER,
+     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+   );
+   CREATE INDEX asignaciones_user_idx ON asignaciones (user_id);
+   CREATE INDEX asignaciones_moto_idx ON asignaciones (moto_id);
+
+   ALTER TABLE users ADD COLUMN foto_id BIGINT REFERENCES fotos(id) ON DELETE SET NULL;
+   ALTER TABLE inspections ADD COLUMN moto_id INTEGER REFERENCES motos(id);
+   ALTER TABLE inspections ADD COLUMN moto_origen TEXT;          -- fija | temporal | otra
+   ALTER TABLE inspections ADD COLUMN foto_moto_id BIGINT REFERENCES fotos(id) ON DELETE SET NULL;
+   ALTER TABLE inspections ADD COLUMN foto_selfie_id BIGINT REFERENCES fotos(id) ON DELETE SET NULL;
+   ALTER TABLE inspections ADD COLUMN fotos_dano BIGINT[] NOT NULL DEFAULT '{}';
+   CREATE INDEX inspections_moto_idx ON inspections (moto_id);
+
+   -- Pasar las motos que estaban en el perfil de cada mensajero a la nueva tabla
+   INSERT INTO motos (placa, marca, modelo, soat_vence, tecno_vence, sede_id)
+     SELECT DISTINCT ON (upper(placa)) upper(placa), marca, modelo, soat_vence, tecno_vence, sede_id
+     FROM users WHERE role='mensajero' AND placa IS NOT NULL AND deleted_at IS NULL
+     ORDER BY upper(placa), id DESC;
+   INSERT INTO asignaciones (user_id, moto_id, tipo, principal)
+     SELECT u.id, m.id, 'fija', TRUE FROM users u JOIN motos m ON upper(m.placa)=upper(u.placa)
+     WHERE u.role='mensajero' AND u.deleted_at IS NULL;
+   UPDATE inspections i SET moto_id=m.id, moto_origen='fija' FROM motos m WHERE upper(m.placa)=upper(i.placa);`,
 ];
 
 async function migrate() {

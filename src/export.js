@@ -5,6 +5,7 @@ const { q } = require('./db');
 const { CHECKS } = require('./checks');
 
 const HEAD_FILL = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1F3A5F' } };
+const ORIGEN = { fija: 'Asignada', temporal: 'Alquiler/préstamo', otra: 'Otra moto' };
 const asDate = v => (v ? new Date(v + 'T00:00:00Z') : null);
 const RES_FILL = {
   'Apto': 'FFC6EFCE', 'Apto con Observaciones': 'FFFFEB9C', 'No Apto': 'FFFFC7CE',
@@ -30,7 +31,7 @@ async function exportXlsx(res, f) {
   wb.creator = 'Inspección Preoperacional';
   const ws = wb.addWorksheet('Inpeccion Preoperacional Motos', { views: [{ state: 'frozen', ySplit: 1 }] });
   const cols = [
-    ['Fecha', 12], ['Hora (COL)', 9], ['A tiempo', 9], ['Sede', 18], ['Nombre del Colaborador', 28], ['Área / Proceso', 18], ['Placa', 10], ['Marca', 12], ['Modelo', 10],
+    ['Fecha', 12], ['Hora (COL)', 9], ['A tiempo', 9], ['Sede', 18], ['Nombre del Colaborador', 28], ['Área / Proceso', 18], ['Placa', 10], ['Marca', 12], ['Modelo', 10], ['Moto', 12], ['Fotos', 7],
     ...CHECKS.map(c => [c.label, 13]),
     ['Hallazgo Identificado', 36], ['Tipo de Hallazgo', 13], ['Resultado Inspección', 20], ['Alerta', 34], ['Observaciones', 30], ['Responsable de Inspección', 22],
   ];
@@ -38,14 +39,14 @@ async function exportXlsx(res, f) {
   styleHeader(ws.getRow(1));
   for (const r of rows) {
     const row = ws.addRow([
-      asDate(r.fecha), r.hora_local, r.tarde ? 'Tarde' : 'Sí', r.sede, r.full_name, r.area, r.placa, r.marca, r.modelo,
+      asDate(r.fecha), r.hora_local, r.tarde ? 'Tarde' : 'Sí', r.sede, r.full_name, r.area, r.placa, r.marca, r.modelo, ORIGEN[r.moto_origen] || '', (r.foto_moto_id ? 1 : 0) + (r.foto_selfie_id ? 1 : 0) + (r.fotos_dano || []).length,
       ...CHECKS.map(c => r.checks[c.key] || ''),
       r.hallazgo, r.tipo_hallazgo, r.resultado, r.alerta, r.observaciones, r.responsable,
     ]);
-    const resCell = row.getCell(9 + CHECKS.length + 3);
+    const resCell = row.getCell(11 + CHECKS.length + 3);
     if (RES_FILL[r.resultado]) resCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: RES_FILL[r.resultado] } };
     CHECKS.forEach((c, i) => {
-      if (r.checks[c.key] === 'No Cumple') row.getCell(10 + i).font = { color: { argb: 'FFC00000' }, bold: true };
+      if (r.checks[c.key] === 'No Cumple') row.getCell(12 + i).font = { color: { argb: 'FFC00000' }, bold: true };
     });
     if (r.tarde) row.getCell(3).font = { color: { argb: 'FFC00000' } };
   }

@@ -3,7 +3,9 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const { q, getSettings, saveSettings, audit } = require('./db');
 const T = require('./time');
-const { dashboard, alerts, docStatus, clampRange, messengerProfile, dailyReport, sedeSql } = require('./analytics');
+const { dashboard, alerts, clampRange, messengerProfile, dailyReport, sedeSql } = require('./analytics');
+const { normPlaca, placaActualSql, docsFor, docItem } = require('./motos');
+const { ownPhotos } = require('./fotos');
 const { CHECKS } = require('./checks');
 const { exportXlsx } = require('./export');
 const { changePassword } = require('./auth');
@@ -213,12 +215,12 @@ r.delete('/admins/:id', superOnly, async (req, res) => {
 });
 
 // ---------- Mensajeros ----------
-const USER_COLS = `u.id, u.username, u.full_name, u.documento, u.telefono, u.area, u.placa, u.marca, u.modelo, u.responsable,
-  u.licencia_vence, u.soat_vence, u.tecno_vence, u.active, u.last_login_at, u.created_at, u.sede_id`;
+const USER_COLS = `u.id, u.username, u.full_name, u.documento, u.telefono, u.area, u.responsable, u.foto_id,
+  u.licencia_vence, u.active, u.last_login_at, u.created_at, u.sede_id`;
 
 /** Mensajero dentro del alcance del admin, o null. */
 async function ownMessenger(req, uid) {
-  const { rows: [u] } = await q(`SELECT id, sede_id FROM users WHERE id=$1 AND role='mensajero' AND deleted_at IS NULL`, [uid]);
+  const { rows: [u] } = await q(`SELECT id, sede_id, full_name FROM users WHERE id=$1 AND role='mensajero' AND deleted_at IS NULL`, [uid]);
   return u && canSede(req, u.sede_id) ? u : null;
 }
 
@@ -227,22 +229,22 @@ r.get('/mensajeros', async (req, res) => {
   const hoy = T.today();
   const params = [hoy];
   const { rows } = await q(`
-    SELECT ${USER_COLS}, s.nombre AS sede,
+    SELECT ${USER_COLS}, s.nombre AS sede, ${placaActualSql('u', '$1::date')} AS placa,
+      (SELECT count(*) FROM asignaciones a JOIN motos m ON m.id=a.moto_id WHERE a.user_id=u.id AND m.active
+        AND (a.desde IS NULL OR a.desde <= $1) AND (a.hasta IS NULL OR a.hasta >= $1)) AS motos,
       (SELECT max(fecha) FROM inspections i WHERE i.user_id=u.id) AS ultima_inspeccion,
       EXISTS (SELECT 1 FROM inspections i WHERE i.user_id=u.id AND i.fecha=$1) AS hizo_hoy
     FROM users u LEFT JOIN sedes s ON s.id=u.sede_id
     WHERE u.role='mensajero' AND u.deleted_at IS NULL${sedeSql('u.sede_id', req.sedes, params)}
     ORDER BY u.active DESC, u.full_name`, params);
-  res.json(rows.map(u => ({ ...u, documentos: docStatus(u, settings, hoy) })));
+  const { docsBy } = await docsFor(rows, settings, hoy);
+  res.json(rows.map(u => ({ ...u, documentos: docsBy.get(u.id) })));
 });
 
 function userPayload(b) {
   return {
     full_name: s(b.full_name, 120), documento: s(b.documento, 30), telefono: s(b.telefono, 30), area: s(b.area, 80),
-    placa: s(b.placa, 12) ? s(b.placa, 12).toUpperCase().replace(/\s+/g, '') : null,
-    marca: s(b.marca, 40), modelo: s(b.modelo, 40), responsable: s(b.responsable, 120),
-    licencia_vence: d(b.licencia_vence), soat_vence: d(b.soat_vence), tecno_vence: d(b.tecno_vence),
-    sede_id: id(b.sede_id),
+    responsable: s(b.responsable, 120), licencia_vence: d(b.licencia_vence), sede_id: id(b.sede_id),
   };
 }
 
@@ -255,6 +257,14 @@ async function checkSedeDestino(req, sid) {
   return null;
 }
 
+/** Foto subida por este admin (o que ya era del usuario). */
+async function fotoValida(req, fid, actual) {
+  if (!fid) return null;
+  if (actual && Number(actual) === Number(fid)) return Number(fid);
+  const [ok] = await ownPhotos(req.user.id, [fid]);
+  return ok || null;
+}
+
 r.post('/mensajeros', async (req, res) => {
   const b = req.body || {};
   const username = s(b.username, 40);
@@ -265,13 +275,22 @@ r.post('/mensajeros', async (req, res) => {
   if (!b.password || String(b.password).length < 6) return res.status(400).json({ error: 'La contraseña debe tener al menos 6 caracteres' });
   const err = await checkSedeDestino(req, p.sede_id);
   if (err) return res.status(400).json({ error: err });
+  const foto = await fotoValida(req, b.foto_id);
   try {
     const { rows } = await q(`
-      INSERT INTO users (username, password_hash, role, full_name, documento, telefono, area, placa, marca, modelo, responsable, licencia_vence, soat_vence, tecno_vence, sede_id)
-      VALUES ($1,$2,'mensajero',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
-      [username, await bcrypt.hash(String(b.password), 10), p.full_name, p.documento, p.telefono, p.area, p.placa, p.marca, p.modelo, p.responsable, p.licencia_vence, p.soat_vence, p.tecno_vence, p.sede_id]);
-    audit(req.user.id, 'mensajero_creado', { id: rows[0].id, username, sede_id: p.sede_id });
-    res.status(201).json({ id: rows[0].id });
+      INSERT INTO users (username, password_hash, role, full_name, documento, telefono, area, responsable, licencia_vence, sede_id, foto_id)
+      VALUES ($1,$2,'mensajero',$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+      [username, await bcrypt.hash(String(b.password), 10), p.full_name, p.documento, p.telefono, p.area, p.responsable, p.licencia_vence, p.sede_id, foto]);
+    const uid = rows[0].id;
+    if (foto) await q(`UPDATE fotos SET sede_id=$2 WHERE id=$1`, [foto, p.sede_id]);
+    // Moto inicial (opcional), en el mismo formulario
+    let moto = null;
+    if (b.moto && normPlaca(b.moto.placa)) {
+      const r2 = await asignarMoto(req, uid, p.sede_id, { ...b.moto, tipo: 'fija', principal: true });
+      if (r2.error) moto = { error: r2.error }; else moto = r2.moto;
+    }
+    audit(req.user.id, 'mensajero_creado', { id: uid, username, sede_id: p.sede_id });
+    res.status(201).json({ id: uid, moto });
   } catch (e) {
     if (e.code === '23505') return res.status(409).json({ error: 'Ese usuario ya existe' });
     throw e;
@@ -289,20 +308,208 @@ r.put('/mensajeros/:id', async (req, res) => {
   if (p.sede_id !== cur.sede_id) { const err = await checkSedeDestino(req, p.sede_id); if (err) return res.status(400).json({ error: err }); }
   const username = s(b.username, 40);
   if (username && !USERNAME.test(username)) return res.status(400).json({ error: 'Usuario inválido' });
+  const { rows: [curFoto] } = await q(`SELECT foto_id FROM users WHERE id=$1`, [uid]);
+  const foto = b.foto_id === null ? null : b.foto_id === undefined ? curFoto.foto_id : await fotoValida(req, b.foto_id, curFoto.foto_id);
   try {
     await q(`
-      UPDATE users SET full_name=$2, documento=$3, telefono=$4, area=$5, placa=$6, marca=$7, modelo=$8, responsable=$9,
-        licencia_vence=$10, soat_vence=$11, tecno_vence=$12, active=$13, username=COALESCE($14, username), sede_id=$15,
-        token_version = token_version + CASE WHEN $13 = false AND active THEN 1 ELSE 0 END, updated_at=now()
+      UPDATE users SET full_name=$2, documento=$3, telefono=$4, area=$5, responsable=$6, licencia_vence=$7, active=$8,
+        username=COALESCE($9, username), sede_id=$10, foto_id=$11,
+        token_version = token_version + CASE WHEN $8 = false AND active THEN 1 ELSE 0 END, updated_at=now()
       WHERE id=$1`,
-      [uid, p.full_name, p.documento, p.telefono, p.area, p.placa, p.marca, p.modelo, p.responsable,
-        p.licencia_vence, p.soat_vence, p.tecno_vence, b.active !== false, username, p.sede_id]);
+      [uid, p.full_name, p.documento, p.telefono, p.area, p.responsable, p.licencia_vence, b.active !== false, username, p.sede_id, foto]);
+    if (foto) await q(`UPDATE fotos SET sede_id=$2 WHERE id=$1`, [foto, p.sede_id]);
     audit(req.user.id, 'mensajero_editado', { id: uid, sede_id: p.sede_id });
     res.json({ ok: true });
   } catch (e) {
     if (e.code === '23505') return res.status(409).json({ error: 'Ese usuario ya existe' });
     throw e;
   }
+});
+
+// ---------- Motos y asignaciones ----------
+const PROPIEDAD = ['propia', 'empresa', 'alquilada'];
+function motoPayload(b) {
+  return {
+    placa: normPlaca(b.placa), marca: s(b.marca, 40), modelo: s(b.modelo, 40), color: s(b.color, 30),
+    propiedad: PROPIEDAD.includes(b.propiedad) ? b.propiedad : 'propia', propietario: s(b.propietario, 120),
+    soat_vence: d(b.soat_vence), tecno_vence: d(b.tecno_vence), notas: s(b.notas, 500), sede_id: id(b.sede_id),
+  };
+}
+const canMoto = (req, m) => m && (!req.allowed || (m.sede_id != null && req.allowed.includes(m.sede_id)));
+
+/**
+ * Asigna una moto a un mensajero. Si la placa no existe, crea la moto con los datos dados.
+ * a = { placa, marca, ..., tipo: 'fija'|'temporal', desde, hasta, principal }
+ */
+async function asignarMoto(req, uid, sedeUser, a) {
+  const p = motoPayload(a);
+  if (!p.placa || p.placa.length < 5) return { error: 'Placa inválida' };
+  const tipo = a.tipo === 'temporal' ? 'temporal' : 'fija';
+  const desde = d(a.desde), hasta = d(a.hasta);
+  if (tipo === 'temporal' && (!desde || !hasta)) return { error: 'Para un alquiler o préstamo indica desde y hasta qué día' };
+  if (desde && hasta && hasta < desde) return { error: 'La fecha "hasta" no puede ser antes de "desde"' };
+  let { rows: [m] } = await q(`SELECT * FROM motos WHERE upper(placa)=$1`, [p.placa]);
+  if (m && !canMoto(req, m)) return { error: 'Esa placa ya está registrada en una sede a la que no tienes acceso' };
+  if (!m) {
+    const foto = await fotoValida(req, a.foto_id);
+    ({ rows: [m] } = await q(`
+      INSERT INTO motos (placa, marca, modelo, color, propiedad, propietario, soat_vence, tecno_vence, notas, sede_id, foto_id)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+      [p.placa, p.marca, p.modelo, p.color, tipo === 'temporal' && a.propiedad === undefined ? 'alquilada' : p.propiedad, p.propietario,
+        p.soat_vence, p.tecno_vence, p.notas, sedeUser, foto]));
+    if (foto) await q(`UPDATE fotos SET sede_id=$2 WHERE id=$1`, [foto, sedeUser]);
+  }
+  const { rows: [dup] } = await q(`SELECT id FROM asignaciones WHERE user_id=$1 AND moto_id=$2 AND tipo=$3
+    AND COALESCE(desde,'-infinity')=COALESCE($4::date,'-infinity') AND COALESCE(hasta,'infinity')=COALESCE($5::date,'infinity')`, [uid, m.id, tipo, desde, hasta]);
+  if (dup) return { error: `La moto ${m.placa} ya está asignada así a este mensajero` };
+  const { rows: [{ n }] } = await q(`SELECT count(*) AS n FROM asignaciones WHERE user_id=$1 AND tipo='fija'`, [uid]);
+  const principal = tipo === 'fija' && (!!a.principal || n === 0);
+  if (principal) await q(`UPDATE asignaciones SET principal=false WHERE user_id=$1`, [uid]);
+  const { rows: [asg] } = await q(`INSERT INTO asignaciones (user_id, moto_id, tipo, desde, hasta, principal, notas, created_by)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`, [uid, m.id, tipo, tipo === 'temporal' ? desde : null, tipo === 'temporal' ? hasta : null, principal, s(a.notas_asignacion, 300), req.user.id]);
+  audit(req.user.id, 'moto_asignada', { user_id: uid, moto_id: m.id, tipo, desde, hasta });
+  return { moto: m, asignacion: asg };
+}
+
+r.post('/mensajeros/:id/motos', async (req, res) => {
+  const uid = id(req.params.id);
+  const u = await ownMessenger(req, uid);
+  if (!u) return res.status(404).json({ error: 'Mensajero no encontrado' });
+  let body = req.body || {};
+  if (id(body.moto_id)) {
+    const { rows: [m] } = await q(`SELECT placa FROM motos WHERE id=$1`, [id(body.moto_id)]);
+    if (!m) return res.status(404).json({ error: 'Moto no encontrada' });
+    body = { ...body, placa: m.placa };
+  }
+  const r2 = await asignarMoto(req, uid, u.sede_id, body);
+  if (r2.error) return res.status(400).json({ error: r2.error });
+  res.status(201).json(r2);
+});
+
+async function ownAsignacion(req, aid) {
+  const { rows: [a] } = await q(`SELECT a.*, u.sede_id AS user_sede, m.sede_id AS moto_sede FROM asignaciones a
+    JOIN users u ON u.id=a.user_id JOIN motos m ON m.id=a.moto_id WHERE a.id=$1`, [aid]);
+  return a && canSede(req, a.user_sede) ? a : null;
+}
+
+r.put('/asignaciones/:id', async (req, res) => {
+  const a = await ownAsignacion(req, id(req.params.id));
+  if (!a) return res.status(404).json({ error: 'Asignación no encontrada' });
+  const b = req.body || {};
+  const desde = d(b.desde), hasta = d(b.hasta);
+  if (a.tipo === 'temporal' && (!desde || !hasta)) return res.status(400).json({ error: 'Indica desde y hasta qué día' });
+  if (desde && hasta && hasta < desde) return res.status(400).json({ error: 'La fecha "hasta" no puede ser antes de "desde"' });
+  if (b.principal) await q(`UPDATE asignaciones SET principal=false WHERE user_id=$1`, [a.user_id]);
+  await q(`UPDATE asignaciones SET desde=$2, hasta=$3, principal=$4 WHERE id=$1`,
+    [a.id, a.tipo === 'temporal' ? desde : null, a.tipo === 'temporal' ? hasta : null, a.tipo === 'fija' && !!b.principal]);
+  audit(req.user.id, 'asignacion_editada', { id: a.id });
+  res.json({ ok: true });
+});
+
+r.delete('/asignaciones/:id', async (req, res) => {
+  const a = await ownAsignacion(req, id(req.params.id));
+  if (!a) return res.status(404).json({ error: 'Asignación no encontrada' });
+  await q(`DELETE FROM asignaciones WHERE id=$1`, [a.id]);
+  if (a.principal) await q(`UPDATE asignaciones SET principal=true WHERE id=(SELECT id FROM asignaciones WHERE user_id=$1 AND tipo='fija' ORDER BY id LIMIT 1)`, [a.user_id]);
+  audit(req.user.id, 'asignacion_borrada', { id: a.id, user_id: a.user_id, moto_id: a.moto_id });
+  res.json({ ok: true });
+});
+
+r.get('/motos', async (req, res) => {
+  const settings = await getSettings();
+  const hoy = T.today();
+  const params = [hoy];
+  const { rows } = await q(`
+    SELECT m.*, s.nombre AS sede,
+      COALESCE((SELECT json_agg(json_build_object('asignacion_id', a.id, 'user_id', u.id, 'nombre', u.full_name, 'tipo', a.tipo, 'desde', a.desde, 'hasta', a.hasta, 'principal', a.principal) ORDER BY a.principal DESC, u.full_name)
+        FROM asignaciones a JOIN users u ON u.id=a.user_id
+        WHERE a.moto_id=m.id AND u.deleted_at IS NULL AND (a.hasta IS NULL OR a.hasta >= $1)), '[]') AS asignados,
+      (SELECT max(i.fecha) FROM inspections i WHERE i.moto_id=m.id) AS ultima_inspeccion,
+      (SELECT i.resultado FROM inspections i WHERE i.moto_id=m.id ORDER BY i.fecha DESC, i.id DESC LIMIT 1) AS ultimo_resultado
+    FROM motos m LEFT JOIN sedes s ON s.id=m.sede_id
+    WHERE true${sedeSql('m.sede_id', req.sedes, params)}
+    ORDER BY m.active DESC, m.por_revisar DESC, m.placa`, params);
+  res.json(rows.map(m => ({
+    ...m,
+    documentos: [docItem('SOAT', m.soat_vence, settings, hoy), docItem('Revisión tecnomecánica', m.tecno_vence, settings, hoy)],
+  })));
+});
+
+r.get('/motos/:id', async (req, res) => {
+  const { rows: [m] } = await q(`SELECT m.*, s.nombre AS sede FROM motos m LEFT JOIN sedes s ON s.id=m.sede_id WHERE m.id=$1`, [id(req.params.id)]);
+  if (!canMoto(req, m)) return res.status(404).json({ error: 'Moto no encontrada' });
+  const settings = await getSettings(), hoy = T.today();
+  const [{ rows: asignaciones }, { rows: inspecciones }] = await Promise.all([
+    q(`SELECT a.*, u.full_name AS nombre, u.foto_id AS user_foto FROM asignaciones a JOIN users u ON u.id=a.user_id
+       WHERE a.moto_id=$1 AND u.deleted_at IS NULL ORDER BY (a.hasta IS NOT NULL AND a.hasta < $2), a.principal DESC, a.desde NULLS FIRST`, [m.id, hoy]),
+    q(`SELECT id, fecha, hora_local, full_name, resultado, fallas, moto_origen, foto_moto_id FROM inspections WHERE moto_id=$1 ORDER BY fecha DESC, id DESC LIMIT 20`, [m.id]),
+  ]);
+  for (const a of asignaciones) a.vigente = (!a.desde || a.desde <= hoy) && (!a.hasta || a.hasta >= hoy);
+  res.json({ ...m, asignaciones, inspecciones,
+    documentos: [docItem('SOAT', m.soat_vence, settings, hoy), docItem('Revisión tecnomecánica', m.tecno_vence, settings, hoy)] });
+});
+
+r.post('/motos', async (req, res) => {
+  const b = req.body || {};
+  const p = motoPayload(b);
+  if (!p.placa || p.placa.length < 5) return res.status(400).json({ error: 'Escribe una placa válida (ej: ABC12D)' });
+  if (!p.sede_id && req.allowed && req.allowed.length === 1) p.sede_id = req.allowed[0];
+  if (!p.sede_id) return res.status(400).json({ error: 'Elige la sede de la moto' });
+  if (!canSede(req, p.sede_id)) return res.status(403).json({ error: 'No tienes acceso a esa sede' });
+  const foto = await fotoValida(req, b.foto_id);
+  try {
+    const { rows: [m] } = await q(`
+      INSERT INTO motos (placa, marca, modelo, color, propiedad, propietario, soat_vence, tecno_vence, notas, sede_id, foto_id)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+      [p.placa, p.marca, p.modelo, p.color, p.propiedad, p.propietario, p.soat_vence, p.tecno_vence, p.notas, p.sede_id, foto]);
+    if (foto) await q(`UPDATE fotos SET sede_id=$2 WHERE id=$1`, [foto, p.sede_id]);
+    audit(req.user.id, 'moto_creada', { id: m.id, placa: m.placa });
+    res.status(201).json(m);
+  } catch (e) {
+    if (e.code === '23505') return res.status(409).json({ error: 'Ya existe una moto con esa placa. Búscala en la lista.' });
+    throw e;
+  }
+});
+
+r.put('/motos/:id', async (req, res) => {
+  const mid = id(req.params.id);
+  const { rows: [cur] } = await q(`SELECT * FROM motos WHERE id=$1`, [mid]);
+  if (!canMoto(req, cur)) return res.status(404).json({ error: 'Moto no encontrada' });
+  const b = req.body || {};
+  const p = motoPayload(b);
+  if (!p.placa || p.placa.length < 5) return res.status(400).json({ error: 'Escribe una placa válida (ej: ABC12D)' });
+  if (!p.sede_id) p.sede_id = cur.sede_id;
+  if (!canSede(req, p.sede_id)) return res.status(403).json({ error: 'No tienes acceso a esa sede' });
+  const foto = b.foto_id === null ? null : b.foto_id === undefined ? cur.foto_id : await fotoValida(req, b.foto_id, cur.foto_id);
+  try {
+    const { rows: [m] } = await q(`
+      UPDATE motos SET placa=$2, marca=$3, modelo=$4, color=$5, propiedad=$6, propietario=$7, soat_vence=$8, tecno_vence=$9,
+        notas=$10, sede_id=$11, foto_id=$12, active=$13, por_revisar=false, updated_at=now() WHERE id=$1 RETURNING *`,
+      [mid, p.placa, p.marca, p.modelo, p.color, p.propiedad, p.propietario, p.soat_vence, p.tecno_vence, p.notas, p.sede_id, foto, b.active !== false]);
+    if (foto) await q(`UPDATE fotos SET sede_id=$2 WHERE id=$1`, [foto, p.sede_id]);
+    audit(req.user.id, 'moto_editada', { id: mid });
+    res.json(m);
+  } catch (e) {
+    if (e.code === '23505') return res.status(409).json({ error: 'Ya existe otra moto con esa placa' });
+    throw e;
+  }
+});
+
+// Borrar: si tiene inspecciones solo se desactiva (historial legal)
+r.delete('/motos/:id', async (req, res) => {
+  const mid = id(req.params.id);
+  const { rows: [cur] } = await q(`SELECT * FROM motos WHERE id=$1`, [mid]);
+  if (!canMoto(req, cur)) return res.status(404).json({ error: 'Moto no encontrada' });
+  const { rows: [c] } = await q(`SELECT count(*) AS n FROM inspections WHERE moto_id=$1`, [mid]);
+  await q(`DELETE FROM asignaciones WHERE moto_id=$1`, [mid]);
+  if (c.n) {
+    await q(`UPDATE motos SET active=false, por_revisar=false, updated_at=now() WHERE id=$1`, [mid]);
+    audit(req.user.id, 'moto_desactivada', { id: mid });
+    return res.json({ ok: true, modo: 'desactivada', inspecciones: c.n });
+  }
+  await q(`DELETE FROM motos WHERE id=$1`, [mid]);
+  audit(req.user.id, 'moto_borrada', { id: mid });
+  res.json({ ok: true, modo: 'definitivo' });
 });
 
 r.post('/mensajeros/:id/password', async (req, res) => {
@@ -348,7 +555,8 @@ r.get('/inspecciones', async (req, res) => {
   const limit = Math.min(Number(req.query.limit) || 50, 200);
   const offset = Math.max(Number(req.query.offset) || 0, 0);
   const [{ rows }, { rows: [t] }] = await Promise.all([
-    q(`SELECT i.id, i.fecha, i.hora_local, i.tarde, i.full_name, i.placa, i.resultado, i.tipo_hallazgo, i.fallas, i.hallazgo, s.nombre AS sede
+    q(`SELECT i.id, i.fecha, i.hora_local, i.tarde, i.full_name, i.placa, i.resultado, i.tipo_hallazgo, i.fallas, i.hallazgo, s.nombre AS sede,
+         i.moto_origen, i.foto_moto_id, (i.foto_moto_id IS NOT NULL)::int + (i.foto_selfie_id IS NOT NULL)::int + cardinality(i.fotos_dano) AS n_fotos
        FROM inspections i LEFT JOIN sedes s ON s.id=i.sede_id WHERE ${f.where} ORDER BY i.fecha DESC, i.hora_local DESC LIMIT ${limit} OFFSET ${offset}`, f.params),
     q(`SELECT count(*) AS n FROM inspections i WHERE ${f.where}`, f.params),
   ]);
@@ -358,8 +566,9 @@ r.get('/inspecciones', async (req, res) => {
 r.get('/inspecciones/:id', async (req, res) => {
   const { rows } = await q(`
     SELECT i.*, u.documento, u.telefono, u.username, s.nombre AS sede, s.ciudad AS sede_ciudad,
+      m.propiedad AS moto_propiedad, m.propietario AS moto_propietario, m.color AS moto_color, m.por_revisar AS moto_por_revisar,
       to_char(i.submitted_at AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD HH24:MI:SS') AS registrado
-    FROM inspections i JOIN users u ON u.id=i.user_id LEFT JOIN sedes s ON s.id=i.sede_id WHERE i.id=$1`, [id(req.params.id)]);
+    FROM inspections i JOIN users u ON u.id=i.user_id LEFT JOIN sedes s ON s.id=i.sede_id LEFT JOIN motos m ON m.id=i.moto_id WHERE i.id=$1`, [id(req.params.id)]);
   if (!rows[0] || !canSede(req, rows[0].sede_id)) return res.status(404).json({ error: 'No encontrada' });
   const { rows: hallazgos } = await q(`SELECT * FROM hallazgos WHERE inspection_id=$1 ORDER BY id`, [rows[0].id]);
   res.json({ ...rows[0], hallazgos, empresa: (await getSettings()).empresa });
@@ -387,7 +596,8 @@ r.get('/hallazgos', async (req, res) => {
   if (req.query.vencidos === '1') { params.push(T.today()); where.push(`h.estado<>'Cerrado' AND h.fecha_compromiso < $${params.length}`); }
   const extra = sedeSql('h.sede_id', req.sedes, params);
   const { rows } = await q(`
-    SELECT h.*, u.full_name, s.nombre AS sede FROM hallazgos h JOIN users u ON u.id=h.user_id LEFT JOIN sedes s ON s.id=h.sede_id
+    SELECT h.*, u.full_name, s.nombre AS sede, i.fotos_dano, i.foto_moto_id FROM hallazgos h JOIN users u ON u.id=h.user_id
+      LEFT JOIN sedes s ON s.id=h.sede_id LEFT JOIN inspections i ON i.id=h.inspection_id
     WHERE ${where.join(' AND ')}${extra}
     ORDER BY (h.estado='Cerrado'), h.fecha_compromiso NULLS LAST, h.id DESC LIMIT 300`, params);
   res.json(rows);
@@ -429,6 +639,9 @@ r.put('/ajustes', superOnly, async (req, res) => {
     dias_no_laborales: Array.isArray(b.dias_no_laborales) ? [...new Set(b.dias_no_laborales.filter(T.isDate))].sort() : cur.dias_no_laborales,
     dias_aviso_docs: Math.min(Math.max(Number(b.dias_aviso_docs) || cur.dias_aviso_docs, 1), 180),
     dias_compromiso_menor: Math.min(Math.max(Number(b.dias_compromiso_menor) || cur.dias_compromiso_menor, 0), 60),
+    foto_moto_obligatoria: b.foto_moto_obligatoria !== undefined ? !!b.foto_moto_obligatoria : cur.foto_moto_obligatoria,
+    selfie_obligatoria: b.selfie_obligatoria !== undefined ? !!b.selfie_obligatoria : cur.selfie_obligatoria,
+    meses_fotos: b.meses_fotos !== undefined ? Math.min(Math.max(Math.round(Number(b.meses_fotos)) || 0, 0), 120) : cur.meses_fotos,
   };
   await saveSettings(next);
   audit(req.user.id, 'ajustes', next);

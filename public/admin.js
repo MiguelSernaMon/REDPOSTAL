@@ -4,7 +4,7 @@
   const $ = id => document.getElementById(id);
   const main = $('main');
   let META = null, TAB = 'resumen', refreshTimer = null, SEDE = '';
-  const TABS = ['resumen', 'alertas', 'inspecciones', 'hallazgos', 'mensajeros', 'sedes', 'admins', 'ajustes'];
+  const TABS = ['resumen', 'alertas', 'inspecciones', 'hallazgos', 'mensajeros', 'motos', 'sedes', 'admins', 'ajustes'];
   // Las consultas de datos llevan la sede elegida en el selector
   const SIN_SEDE = /\/api\/admin\/(meta|sedes|admins|ajustes)/;
   const withSede = url => (!SEDE || SIN_SEDE.test(url) ? url : url + (url.includes('?') ? '&' : '?') + 'sede_id=' + SEDE);
@@ -44,6 +44,55 @@
   }
   const printDoc = params => window.open('/imprimir?' + qs({ ...params, sede_id: SEDE }), '_blank', 'noopener');
   const initials = n => String(n || '?').trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase();
+  // Fotos: se comprimen en el navegador y se suben a /api/fotos
+  const fotoUrl = id => '/api/fotos/' + id;
+  const avatar = (u, cls = '') => u && u.foto_id
+    ? `<img class="av ${cls}" src="${fotoUrl(u.foto_id)}" alt="" loading="lazy">`
+    : `<span class="av ${cls}">${esc(initials((u && (u.full_name || u.nombre)) || '?'))}</span>`;
+  function compressImg(file, max = 1280, quality = 0.7) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file), img = new Image();
+      img.onload = () => {
+        const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+        const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+        c.toBlob(b => b ? resolve(b) : reject(new Error('No se pudo procesar la foto')), 'image/jpeg', quality);
+      };
+      img.onerror = () => reject(new Error('El archivo no es una imagen válida'));
+      img.src = url;
+    });
+  }
+  async function uploadPhoto(file, tipo) {
+    const blob = await compressImg(file);
+    const r = await fetch('/api/fotos?tipo=' + tipo, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || 'No se pudo subir la foto');
+    return j.id;
+  }
+  /** Campo de foto dentro de un formulario: <input hidden name> + vista previa. */
+  const photoField = (name, current, label, icon = '📷') => `<div class="pfield" data-pfield="${name}">
+      <input type="hidden" name="${name}" value="${current || ''}">
+      <label class="pprev">${current ? `<img src="${fotoUrl(current)}" alt="">` : `<span>${icon}</span>`}<input type="file" accept="image/*" class="hfile"></label>
+      <div><b>${label}</b><div class="small muted">Toca la imagen para tomar o elegir una foto</div>
+      <button type="button" class="btn sm sec pclear" ${current ? '' : 'hidden'}>Quitar foto</button></div></div>`;
+  function bindPhotoFields(root, tipo) {
+    root.querySelectorAll('[data-pfield]').forEach(box => {
+      const hidden = box.querySelector('input[type=hidden]'), prev = box.querySelector('.pprev'), clear = box.querySelector('.pclear');
+      box.querySelector('input[type=file]').onchange = async e => {
+        const file = e.target.files && e.target.files[0]; e.target.value = '';
+        if (!file) return;
+        prev.classList.add('busy');
+        try {
+          const fid = await uploadPhoto(file, tipo);
+          hidden.value = fid; prev.querySelector('img, span').outerHTML = `<img src="${fotoUrl(fid)}" alt="">`; clear.hidden = false;
+        } catch (er) { toast(er.message, 4000); }
+        prev.classList.remove('busy');
+      };
+      clear.onclick = () => { hidden.value = ''; prev.querySelector('img, span').outerHTML = '<span>📷</span>'; clear.hidden = true; };
+    });
+  }
+  const fotoVal = v => (v ? Number(v) : null);
+  const thumbs = ids => ids.filter(Boolean).map(([fid, cap]) => `<a class="thumb" href="${fotoUrl(fid)}" target="_blank" rel="noopener"><img src="${fotoUrl(fid)}" alt="" loading="lazy"><span>${esc(cap)}</span></a>`).join('');
   const plate = p => { const v = String(p || '').toUpperCase(); return v ? `<div class="plate" title="Placa ${esc(v)}"><b>${esc(v.slice(0, 3))}</b><b>${esc(v.slice(3))}</b><small>COLOMBIA</small></div>` : '<div class="plate none">SIN<br>PLACA</div>'; };
   function closeModal() { $('modal').classList.add('hidden'); $('mbody').innerHTML = ''; }
   $('mx').onclick = closeModal;
@@ -81,7 +130,7 @@
     document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
     clearInterval(refreshTimer);
     main.innerHTML = '<p class="muted">Cargando…</p>';
-    ({ resumen, alertas, inspecciones, hallazgos, mensajeros, sedes, admins, ajustes })[t]().catch(err => { main.innerHTML = `<div class="banner b-bad">${esc(err.message)}</div>`; });
+    ({ resumen, alertas, inspecciones, hallazgos, mensajeros, motos, sedes, admins, ajustes })[t]().catch(err => { main.innerHTML = `<div class="banner b-bad">${esc(err.message)}</div>`; });
   }
   $('outBtn').onclick = async () => { await api('POST', '/api/logout', {}); location.replace('/login'); };
 
@@ -192,7 +241,7 @@
   // ALERTAS
   // =====================================================================
   const ALERT_TYPES = {
-    no_apto: 'Moto no apta', documento_vencido: 'Documento vencido', documento_reportado: 'Documento reportado', reincidencia: 'Reincidencia',
+    no_apto: 'Moto no apta', moto_por_revisar: 'Moto por revisar', documento_vencido: 'Documento vencido', documento_reportado: 'Documento reportado', reincidencia: 'Reincidencia',
     hallazgo_vencido: 'Hallazgo vencido', sin_diligenciar: 'Sin diligenciar', documento_por_vencer: 'Doc. por vencer',
     tardio: 'Tardío', documento_sin_fecha: 'Doc. sin fecha', perfil_incompleto: 'Perfil incompleto',
   };
@@ -224,7 +273,8 @@
             <div style="text-align:right;white-space:nowrap"><div class="small muted">${a.fecha ? fF(a.fecha) : ''}</div>
             ${a.inspection_id ? `<button class="btn sm sec" data-insp="${a.inspection_id}" style="margin-top:6px">Ver</button>` : ''}
             ${a.hallazgo_id ? `<button class="btn sm sec" data-hall="${a.hallazgo_id}" style="margin-top:6px">Gestionar</button>` : ''}
-            ${a.tipo.startsWith('documento') || a.tipo === 'perfil_incompleto' ? `<button class="btn sm sec" data-user="${a.user_id}" style="margin-top:6px">Editar perfil</button>` : ''}</div></div>`).join('') || '<div class="empty">🎉 Sin alertas para este filtro.</div>'}
+            ${a.moto_id ? `<button class="btn sm sec" data-moto="${a.moto_id}" style="margin-top:6px">${a.tipo === 'moto_por_revisar' ? 'Revisar moto' : 'Editar moto'}</button>` : ''}
+            ${!a.moto_id && (a.tipo.startsWith('documento') || a.tipo === 'perfil_incompleto') ? `<button class="btn sm sec" data-user="${a.user_id}" style="margin-top:6px">Editar perfil</button>` : ''}</div></div>`).join('') || '<div class="empty">🎉 Sin alertas para este filtro.</div>'}
           ${list.length > 500 ? `<p class="muted small">Mostrando 500 de ${list.length}. Reduzca el rango.</p>` : ''}</div>`;
       $('al').querySelectorAll('[data-f]').forEach(b => b.onclick = () => { filtro = b.dataset.f; draw(); });
       $('al').querySelectorAll('[data-s]').forEach(b => b.onclick = () => { sev = b.dataset.s; draw(); });
@@ -233,8 +283,9 @@
         const rows = await api('GET', '/api/admin/hallazgos?estado=pendientes');
         const h = rows.find(x => String(x.id) === b.dataset.hall); if (h) editHallazgo(h, load);
       });
+      $('al').querySelectorAll('[data-moto]').forEach(b => b.onclick = () => showMoto(Number(b.dataset.moto), null, load));
       $('al').querySelectorAll('[data-user]').forEach(b => b.onclick = async () => {
-        const us = await api('GET', '/api/admin/mensajeros'); const u = us.find(x => String(x.id) === b.dataset.user); if (u) editUser(u, load);
+        showProfile(Number(b.dataset.user));
       });
     };
     const load = async () => { data = await api('GET', '/api/admin/alertas?' + qs(RANGE)); updateBadge(data); draw(); };
@@ -287,9 +338,12 @@
 
   async function showInspection(id, after, back) {
     const i = await api('GET', '/api/admin/inspecciones/' + id);
+    const ORI = { fija: 'Asignada', temporal: '<span class="pill p-warn">Alquiler / préstamo</span>', otra: '<span class="pill p-warn">Otra moto (registrada por el mensajero)</span>' };
+    const fotos = thumbs([[i.foto_moto_id, 'Moto'], [i.foto_selfie_id, 'Mensajero'], ...(i.fotos_dano || []).map(f => [f, 'Daño'])].filter(x => x[0]));
     const b = modal(`${back ? '<button class="btn sm sec back" id="bkI">← Volver</button>' : ''}<h2>Inspección · ${esc(i.full_name)}</h2>
+      ${fotos ? `<div class="thumbs">${fotos}</div>` : '<p class="muted small">Sin fotos (inspección anterior a las fotos o no exigidas).</p>'}
       <dl class="dl"><dt>Fecha</dt><dd>${fF(i.fecha)} · ${h12(i.hora_local)} ${i.tarde ? '<span class="pill p-warn">Tardía</span>' : '<span class="pill p-ok">A tiempo</span>'}</dd>
-      <dt>Sede</dt><dd>${esc(i.sede || '—')}</dd><dt>Área / Proceso</dt><dd>${esc(i.area || '—')}</dd><dt>Moto</dt><dd><b>${esc(i.placa)}</b> ${esc(i.marca || '')} ${esc(i.modelo || '')}</dd>
+      <dt>Sede</dt><dd>${esc(i.sede || '—')}</dd><dt>Área / Proceso</dt><dd>${esc(i.area || '—')}</dd><dt>Moto</dt><dd><b class="${i.moto_id ? 'link' : ''}" id="iMoto">${esc(i.placa)}</b> ${esc(i.marca || '')} ${esc(i.modelo || '')} ${ORI[i.moto_origen] || ''}${i.moto_propietario ? ' · Dueño: ' + esc(i.moto_propietario) : ''}</dd>
       <dt>Resultado</dt><dd>${pill(i.resultado)} · ${esc(i.alerta || '')}</dd><dt>Tipo de hallazgo</dt><dd>${esc(i.tipo_hallazgo)}</dd>
       <dt>Hallazgo</dt><dd>${esc(i.hallazgo || '—')}</dd><dt>Observaciones</dt><dd>${esc(i.observaciones || '—')}</dd><dt>Responsable</dt><dd>${esc(i.responsable || '—')}</dd></dl>
       <div class="ckgrid">${META.checks.map(c => { const v = i.checks[c.key]; return `<div><span>${esc(c.label)}</span><b style="color:${v === 'No Cumple' ? 'var(--bad)' : v === 'Cumple' ? 'var(--ok)' : 'var(--na)'}">${esc(v || '—')}</b></div>`; }).join('')}</div>
@@ -297,6 +351,7 @@
     b.querySelector('#clI').onclick = closeModal;
     b.querySelector('#prI').onclick = () => printDoc({ tipo: 'inspeccion', id });
     if (back) b.querySelector('#bkI').onclick = back;
+    if (i.moto_id) b.querySelector('#iMoto').onclick = () => showMoto(i.moto_id, () => showInspection(id, after, back));
     b.querySelector('#delI').onclick = async () => {
       const ok = await ask({ tone: 'danger', icon: '🗑', title: '¿Eliminar esta inspección?',
         message: `${i.full_name} · ${fF(i.fecha)}\nSi es de hoy, el mensajero podrá diligenciarla de nuevo. Esta acción no se puede deshacer.`,
@@ -333,6 +388,7 @@
   function editHallazgo(h, after) {
     const b = modal(`<h2>Hallazgo · ${esc(h.placa || '')}</h2>
       <p><b>${esc(h.full_name)}</b> · ${fF(h.fecha)} · ${esc(h.tipo)}</p><p class="banner b-info">${esc(h.descripcion)}</p>
+      ${(h.fotos_dano || []).length || h.foto_moto_id ? `<div class="thumbs">${thumbs([...(h.fotos_dano || []).map(f => [f, 'Daño']), [h.foto_moto_id, 'Moto']].filter(x => x[0]))}</div>` : ''}
       <form id="hf"><label class="f"><span>Acción requerida</span><textarea name="accion_requerida" maxlength="1000">${esc(h.accion_requerida || '')}</textarea></label>
       <div class="fgrid"><label class="f"><span>Responsable</span><input type="text" name="responsable" value="${esc(h.responsable || '')}"></label>
       <label class="f"><span>Fecha compromiso</span><input type="date" name="fecha_compromiso" value="${h.fecha_compromiso || ''}"></label>
@@ -351,6 +407,13 @@
   // =====================================================================
   const DOC_PILL = { vigente: 'p-ok', por_vencer: 'p-warn', vencido: 'p-bad', sin_fecha: 'p-na' };
   const DOC_SHORT = { 'Licencia de conducción': 'Lic.', 'SOAT': 'SOAT', 'Revisión tecnomecánica': 'Tecno' };
+  const DOC_RANK = { vencido: 0, por_vencer: 1, sin_fecha: 2, vigente: 3 };
+  /** Una píldora por tipo de documento, con el peor estado entre todas las motos. */
+  function docPills(docs) {
+    const by = {};
+    for (const d of docs || []) { const k = DOC_SHORT[d.label]; if (!by[k] || DOC_RANK[d.estado] < DOC_RANK[by[k].estado]) by[k] = d; }
+    return Object.entries(by).map(([k, d]) => `<span class="pill ${DOC_PILL[d.estado]}" title="${esc(d.label)}${d.placa ? ' · ' + esc(d.placa) : ''}: ${d.vence ? fF(d.vence) : 'sin fecha'}">${k}</span>`).join(' ');
+  }
   async function mensajeros() {
     USERS_CACHE = null;
     const rows = await users();
@@ -362,9 +425,9 @@
       const list = rows.filter(u => !f || [u.full_name, u.username, u.placa, u.sede].join(' ').toLowerCase().includes(f));
       $('ul').innerHTML = `<section class="card"><div class="muted small">${SEDE ? esc(sedeName(SEDE)) + ' · ' : ''}${rows.filter(u => u.active).length} activos · ${rows.length} en total</div><div class="tscroll"><table class="t">
         <thead><tr><th>Mensajero</th>${multiSede() ? '<th>Sede</th>' : ''}<th>Usuario</th><th>Placa</th><th>Teléfono</th><th>Documentos</th><th>Hoy</th><th>Última</th><th>Estado</th></tr></thead>
-        <tbody>${list.map(u => `<tr class="click" data-id="${u.id}" style="${u.active ? '' : 'opacity:.55'}"><td><div class="who"><span class="av sm">${esc(initials(u.full_name))}</span><div><b>${esc(u.full_name)}</b><div class="small muted">${esc(u.area || '')}</div></div></div></td>
-          ${multiSede() ? `<td class="small">${esc(u.sede || '—')}</td>` : ''}<td>${esc(u.username)}</td><td>${u.placa ? `<span class="mini-plate">${esc(u.placa)}</span>` : '—'}</td><td>${esc(u.telefono || '—')}</td>
-          <td>${u.documentos.map(d => `<span class="pill ${DOC_PILL[d.estado]}" title="${esc(d.label)}: ${d.vence ? fF(d.vence) : 'sin fecha'}">${DOC_SHORT[d.label]}</span>`).join(' ')}</td>
+        <tbody>${list.map(u => `<tr class="click" data-id="${u.id}" style="${u.active ? '' : 'opacity:.55'}"><td><div class="who">${avatar(u, 'sm')}<div><b>${esc(u.full_name)}</b><div class="small muted">${esc(u.area || '')}</div></div></div></td>
+          ${multiSede() ? `<td class="small">${esc(u.sede || '—')}</td>` : ''}<td>${esc(u.username)}</td><td>${u.placa ? `<span class="mini-plate">${esc(u.placa)}</span>${u.motos > 1 ? ` <span class="small muted">+${u.motos - 1}</span>` : ''}` : '<span class="pill p-warn">Sin moto</span>'}</td><td>${esc(u.telefono || '—')}</td>
+          <td>${docPills(u.documentos)}</td>
           <td>${u.hizo_hoy ? '<span class="pill p-ok">✓</span>' : '<span class="pill p-na">—</span>'}</td><td>${fF(u.ultima_inspeccion)}</td>
           <td>${u.active ? '<span class="pill p-ok">Activo</span>' : '<span class="pill p-na">Inactivo</span>'}</td></tr>`).join('') || '<tr><td colspan="9" class="empty">Aún no hay mensajeros. Crea el primero.</td></tr>'}</tbody></table></div></section>`;
       $('ul').querySelectorAll('tr[data-id]').forEach(tr => tr.onclick = () => showProfile(Number(tr.dataset.id)));
@@ -393,7 +456,7 @@
     const tel = u.telefono ? `<a class="btn sm sec" href="tel:${esc(u.telefono)}">📞 Llamar</a>${wa(u.telefono) ? `<a class="btn sm sec" target="_blank" rel="noopener" href="${wa(u.telefono)}">WhatsApp</a>` : ''}` : '';
     const b = modal(`
       <div class="pf-head">
-        <span class="av">${esc(initials(u.full_name))}</span>
+        ${u.foto_id ? `<a href="${fotoUrl(u.foto_id)}" target="_blank" rel="noopener">${avatar(u)}</a>` : avatar(u)}
         <div class="pf-id"><h2>${esc(u.full_name)}</h2>
           <div class="muted small">@${esc(u.username)}${u.documento ? ' · CC ' + esc(u.documento) : ''}${u.area ? ' · ' + esc(u.area) : ''}</div>
           <div class="pf-tags">${u.active ? '<span class="pill p-ok">Activo</span>' : '<span class="pill p-na">Inactivo</span>'}
@@ -404,9 +467,10 @@
         <div class="pf-act">${tel}<button class="btn sm sec" id="pfEdit">✏️ Editar</button><button class="btn sm" id="pfPrint">🖨 Imprimir</button></div>
       </div>
 
-      <div class="pf-grid">
-        <div class="pf-moto">${plate(u.placa)}<div><b>${esc(u.marca || 'Marca sin registrar')}</b><div class="muted small">${u.modelo ? 'Modelo ' + esc(u.modelo) : 'Modelo sin registrar'}</div></div></div>
-        ${p.documentos.map(d => `<div class="pf-doc ${d.estado}"><div class="small muted">${DOC_ICON[d.label] || ''} ${esc(d.label)}</div><b>${d.vence ? fF(d.vence) : '—'}</b><div class="small">${DOC_TXT(d)}</div></div>`).join('')}
+      <div class="pf-bar"><h3>Motos (${p.motos.filter(m => m.vigente).length} en uso)</h3><button class="btn sm" id="pfAddMoto">+ Asignar moto</button></div>
+      <div class="mgrid">
+        ${p.documentos.filter(d => d.tipo === 'licencia').map(d => `<div class="pf-doc ${d.estado}"><div class="small muted">🪪 Licencia de conducción</div><b>${d.vence ? fF(d.vence) : '—'}</b><div class="small">${DOC_TXT(d)}</div></div>`).join('')}
+        ${p.motos.map(m => motoCard(m, { asignacion: true })).join('') || '<div class="pf-doc sin_fecha"><b>Sin moto asignada</b><div class="small muted">Toca "+ Asignar moto".</div></div>'}
       </div>
 
       <div class="pf-bar"><h3>Últimos ${dias} días</h3><div class="chips">${[30, 60, 90].map(n => `<button class="chip ${n === dias ? 'on' : ''}" data-d="${n}">${n} días</button>`).join('')}</div></div>
@@ -431,6 +495,8 @@
     b.querySelectorAll('[data-i]').forEach(x => x.onclick = () => showInspection(x.dataset.i, null, again));
     b.querySelectorAll('[data-h]').forEach(x => x.onclick = () => editHallazgo(p.hallazgos.find(h => String(h.id) === x.dataset.h), again));
     b.querySelector('#pfPrint').onclick = () => printDoc({ tipo: 'mensajero', id: uid, from, to });
+    b.querySelector('#pfAddMoto').onclick = () => asignarDialog({ userId: uid, userName: u.full_name, after: again });
+    bindMotoCards(b, again);
     b.querySelector('#pfEdit').onclick = () => editUser(u, () => { if (TAB === 'mensajeros') mensajeros(); again(); });
   }
 
@@ -441,6 +507,7 @@
     const sedeDef = u.sede_id || SEDE || (sedeOpts.length === 1 ? sedeOpts[0].id : '');
     const b = modal(`<h2>${isNew ? 'Nuevo mensajero' : 'Editar · ' + esc(u.full_name)}</h2>
       <form id="uf" autocomplete="off">
+      ${photoField('foto_id', u.foto_id, 'Foto del mensajero', '👤')}
       <div class="fgrid">
         <label class="f"><span>Nombre completo *</span><input type="text" name="full_name" value="${v('full_name')}" required maxlength="120"></label>
         <label class="f"><span>Sede *</span><select name="sede_id" required>${sedeOpts.length > 1 ? '<option value="">Elige la sede…</option>' : ''}${sedeOpts.map(x => `<option value="${x.id}" ${String(x.id) === String(sedeDef) ? 'selected' : ''}>${esc(x.nombre)}${x.ciudad ? ' · ' + esc(x.ciudad) : ''}</option>`).join('')}</select></label>
@@ -451,31 +518,38 @@
         <label class="f"><span>Área / Proceso</span><input type="text" name="area" value="${v('area')}"></label>
         <label class="f"><span>Responsable de inspección</span><input type="text" name="responsable" value="${v('responsable')}"></label>
       </div>
-      <h3 style="margin:8px 0">Motocicleta</h3>
       <div class="fgrid">
-        <label class="f"><span>Placa</span><input type="text" name="placa" value="${v('placa')}" maxlength="10" style="text-transform:uppercase"></label>
-        <label class="f"><span>Marca</span><input type="text" name="marca" value="${v('marca')}"></label>
-        <label class="f"><span>Modelo</span><input type="text" name="modelo" value="${v('modelo')}"></label>
+        <label class="f"><span>🪪 Vencimiento de la licencia de conducción</span><input type="date" name="licencia_vence" value="${v('licencia_vence')}"></label>
       </div>
-      <h3 style="margin:8px 0">Vencimiento de documentos legales</h3>
+      ${isNew ? `<h3 style="margin:8px 0">Moto principal <span class="muted small">(opcional, puedes agregar más después)</span></h3>
       <div class="fgrid">
-        <label class="f"><span>Licencia de conducción</span><input type="date" name="licencia_vence" value="${v('licencia_vence')}"></label>
-        <label class="f"><span>SOAT</span><input type="date" name="soat_vence" value="${v('soat_vence')}"></label>
-        <label class="f"><span>Revisión tecnomecánica</span><input type="date" name="tecno_vence" value="${v('tecno_vence')}"></label>
-      </div>
+        <label class="f"><span>Placa</span><input type="text" name="m_placa" maxlength="8" style="text-transform:uppercase" placeholder="ABC12D"></label>
+        <label class="f"><span>Marca</span><input type="text" name="m_marca"></label>
+        <label class="f"><span>Modelo</span><input type="text" name="m_modelo"></label>
+        <label class="f"><span>¿De quién es?</span><select name="m_propiedad"><option value="propia">Del mensajero</option><option value="empresa">De la empresa</option><option value="alquilada">Alquilada</option></select></label>
+        <label class="f"><span>🛡 Vence SOAT</span><input type="date" name="m_soat"></label>
+        <label class="f"><span>🔧 Vence tecnomecánica</span><input type="date" name="m_tecno"></label>
+      </div><p class="small muted">Si la placa ya está registrada, se asigna esa moto y se ignoran los demás datos.</p>` : '<p class="small muted">Las motos de este mensajero se manejan en su perfil, en la sección <b>Motos</b>.</p>'}
       ${isNew ? '' : `<label style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="checkbox" name="active" ${u.active ? 'checked' : ''}> Activo (si se desactiva, no puede ingresar y no genera alertas)</label>`}
       <div class="actions">
         ${isNew ? '' : '<button type="button" class="btn sm danger" id="delU">Borrar</button><button type="button" class="btn sm sec" id="pwU">Restablecer contraseña</button><span class="grow" style="flex:1"></span>'}
         <button type="button" class="btn sec" id="cU">Cancelar</button><button class="btn">${isNew ? 'Crear mensajero' : 'Guardar'}</button>
       </div></form>`);
     b.querySelector('#cU').onclick = closeModal;
+    bindPhotoFields(b, 'perfil');
     b.querySelector('#uf').onsubmit = async e => {
       e.preventDefault();
       const data = formData(e.target);
+      data.foto_id = fotoVal(data.foto_id);
       if (!isNew) data.active = e.target.active.checked;
+      if (isNew && data.m_placa) data.moto = { placa: data.m_placa, marca: data.m_marca, modelo: data.m_modelo, propiedad: data.m_propiedad, soat_vence: data.m_soat, tecno_vence: data.m_tecno };
       try {
-        if (isNew) await api('POST', '/api/admin/mensajeros', data); else await api('PUT', '/api/admin/mensajeros/' + u.id, data);
-        USERS_CACHE = null; closeModal(); toast(isNew ? `Mensajero creado. Usuario: ${data.username}` : 'Cambios guardados', 4000); after && after();
+        if (isNew) {
+          const r = await api('POST', '/api/admin/mensajeros', data);
+          if (r.moto && r.moto.error) toast(`Mensajero creado, pero la moto no: ${r.moto.error}`, 6000);
+          else toast(`Mensajero creado. Usuario: ${data.username}`, 4000);
+        } else { await api('PUT', '/api/admin/mensajeros/' + u.id, data); toast('Cambios guardados'); }
+        USERS_CACHE = null; closeModal(); after && after();
       } catch (er) { toast(er.message); }
     };
     if (!isNew) {
@@ -523,6 +597,10 @@
             <label class="f"><span>Avisar documentos con (días) de anticipación</span><input type="number" name="dias_aviso_docs" min="1" max="180" value="${s.dias_aviso_docs}"></label>
             <label class="f"><span>Plazo por defecto hallazgo menor (días)</span><input type="number" name="dias_compromiso_menor" min="0" max="60" value="${s.dias_compromiso_menor}"></label>
           </div>
+          <h3 style="margin:14px 0 6px">📷 Fotos en la inspección</h3>
+          <label style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="checkbox" name="foto_moto_obligatoria" ${s.foto_moto_obligatoria ? 'checked' : ''}> Exigir foto de la moto</label>
+          <label style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="checkbox" name="selfie_obligatoria" ${s.selfie_obligatoria ? 'checked' : ''}> Exigir foto del mensajero (selfie)</label>
+          <label class="f" style="margin-top:8px"><span>Borrar fotos de inspecciones con más de … meses (0 = nunca)</span><input type="number" name="meses_fotos" min="0" max="120" value="${s.meses_fotos || 0}"></label>
           ${sup ? '<button class="btn">Guardar ajustes</button>' : ''}
         </fieldset></form>
       </section>
@@ -548,6 +626,9 @@
         dias_no_laborales: f.dias_no_laborales.value.split(/\s+/).filter(Boolean),
         dias_aviso_docs: Number(f.dias_aviso_docs.value),
         dias_compromiso_menor: Number(f.dias_compromiso_menor.value),
+        foto_moto_obligatoria: f.foto_moto_obligatoria.checked,
+        selfie_obligatoria: f.selfie_obligatoria.checked,
+        meses_fotos: Number(f.meses_fotos.value),
       };
       try { META.settings = await api('PUT', '/api/admin/ajustes', body); toast('Ajustes guardados'); } catch (er) { toast(er.message); }
     };
@@ -555,6 +636,232 @@
       e.preventDefault();
       try { await api('POST', '/api/admin/password', formData(e.target)); e.target.reset(); toast('Contraseña actualizada'); } catch (er) { toast(er.message); }
     };
+  }
+
+  // =====================================================================
+  // MOTOS
+  // =====================================================================
+  const PROP = { propia: 'Del mensajero', empresa: 'De la empresa', alquilada: 'Alquilada' };
+  const fCorta = f => { const [, m, d] = f.split('-'); return `${+d} ${MES[m - 1]}`; };
+  /** Texto del tipo de asignación: fija, o alquiler/préstamo con fechas. */
+  function asigTag(a) {
+    if (a.tipo !== 'temporal') return a.principal ? '<span class="pill p-info">★ Principal</span>' : '<span class="pill p-na">Fija</span>';
+    const hoy = META.hoy.date, rango = `${fCorta(a.desde)} – ${fCorta(a.hasta)}`;
+    if (a.hasta < hoy) return `<span class="pill p-na">Terminó ${rango}</span>`;
+    if (a.desde > hoy) return `<span class="pill p-info">Desde ${rango}</span>`;
+    return `<span class="pill p-warn">Por días · ${rango}</span>`;
+  }
+  const motoDocs = m => {
+    const docs = m.documentos || [{ label: 'SOAT', vence: m.soat_vence, estado: estadoDoc(m.soat_vence) }, { label: 'Revisión tecnomecánica', vence: m.tecno_vence, estado: estadoDoc(m.tecno_vence) }];
+    return docs.map(d => `<span class="pill ${DOC_PILL[d.estado]}" title="${esc(d.label)}: ${d.vence ? fF(d.vence) : 'sin fecha'}">${DOC_SHORT[d.label]} ${d.vence ? fCorta(d.vence) : '—'}</span>`).join(' ');
+  };
+  function estadoDoc(v) {
+    if (!v) return 'sin_fecha';
+    const hoy = META.hoy.date;
+    return v < hoy ? 'vencido' : v <= addDays(hoy, META.settings.dias_aviso_docs || 30) ? 'por_vencer' : 'vigente';
+  }
+  /** Tarjeta de moto. Con opts.asignacion muestra el tipo de asignación y botones para quitarla o hacerla principal. */
+  function motoCard(m, opts = {}) {
+    const old = opts.asignacion && m.hasta && m.hasta < META.hoy.date;
+    return `<div class="mcard2 ${old ? 'old' : ''}" data-moto="${m.id}">
+      ${m.foto_id ? `<img class="mph" src="${fotoUrl(m.foto_id)}" alt="" loading="lazy">` : '<span class="mph none">🏍️</span>'}
+      <div class="mbody">
+        <div class="mtop"><span class="mini-plate">${esc(m.placa)}</span>${opts.asignacion ? asigTag(m) : ''}${m.por_revisar ? '<span class="pill p-bad">Por revisar</span>' : ''}${m.active === false ? '<span class="pill p-na">Inactiva</span>' : ''}</div>
+        <div class="small"><b>${esc([m.marca, m.modelo].filter(Boolean).join(' ') || 'Sin marca')}</b> <span class="muted">· ${PROP[m.propiedad] || ''}${m.propietario ? ' (' + esc(m.propietario) + ')' : ''}</span></div>
+        <div class="mdocs">${motoDocs(m)}</div>
+        ${opts.asignacion ? `<div class="mact">${m.tipo === 'fija' && !m.principal ? `<button class="btn sm sec" data-princ="${m.asignacion_id}">★ Hacer principal</button>` : ''}
+          <button class="btn sm sec" data-quitar="${m.asignacion_id}" data-placa="${esc(m.placa)}">Quitar</button></div>` : ''}
+      </div></div>`;
+  }
+  function bindMotoCards(root, after) {
+    root.querySelectorAll('.mcard2[data-moto]').forEach(c => c.onclick = e => { if (!e.target.closest('button')) showMoto(Number(c.dataset.moto), after); });
+    root.querySelectorAll('[data-quitar]').forEach(b => b.onclick = async () => {
+      const ok = await ask({ tone: 'warn', icon: '🏍️', title: `¿Quitar la moto ${b.dataset.placa}?`, message: 'El mensajero ya no la verá al hacer la inspección. La moto y su historial no se borran.', confirmText: 'Sí, quitar' });
+      if (!ok) return;
+      try { await api('DELETE', '/api/admin/asignaciones/' + b.dataset.quitar); toast('Moto quitada'); after && after(); } catch (er) { toast(er.message); }
+    });
+    root.querySelectorAll('[data-princ]').forEach(b => b.onclick = async () => {
+      try { await api('PUT', '/api/admin/asignaciones/' + b.dataset.princ, { principal: true }); toast('Ahora es su moto principal'); after && after(); } catch (er) { toast(er.message); }
+    });
+  }
+
+  /** Asignar una moto a un mensajero: fija o por días (alquiler/préstamo). opts: { userId, userName } o { motoId, placa } */
+  async function asignarDialog(opts) {
+    const [motoList, us] = await Promise.all([api('GET', '/api/admin/motos'), opts.userId ? null : users()]);
+    const activas = motoList.filter(m => m.active);
+    const hoy = META.hoy.date;
+    const b = modal(`<h2>${opts.userId ? 'Asignar moto a ' + esc(opts.userName) : 'Asignar la moto ' + esc(opts.placa)}</h2>
+      <form id="asf" autocomplete="off">
+        ${opts.userId ? `<label class="f"><span>Placa de la moto *</span><input type="text" name="placa" required maxlength="8" list="dlMotos" placeholder="Escribe o elige: ABC12D" style="text-transform:uppercase"></label>
+          <datalist id="dlMotos">${activas.map(m => `<option value="${esc(m.placa)}">${esc([m.marca, m.modelo].filter(Boolean).join(' '))}</option>`).join('')}</datalist>
+          <div id="asInfo" class="small" style="margin:-4px 0 10px"></div>`
+        : `<label class="f"><span>Mensajero *</span><select name="user_id" required><option value="">Elige el mensajero…</option>${us.filter(u => u.active).map(u => `<option value="${u.id}">${esc(u.full_name)}${multiSede() && u.sede ? ' · ' + esc(u.sede) : ''}</option>`).join('')}</select></label>`}
+        <div class="small muted" style="margin-bottom:4px">¿Cómo la usa?</div>
+        <div class="seg2">
+          <label><input type="radio" name="tipo" value="fija" checked><span><b>Siempre</b><small>Su moto de todos los días</small></span></label>
+          <label><input type="radio" name="tipo" value="temporal"><span><b>Por días</b><small>Alquiler o préstamo</small></span></label>
+        </div>
+        <div id="asFechas" class="fgrid hidden" style="margin-top:8px">
+          <label class="f"><span>Desde *</span><input type="date" name="desde" value="${hoy}"></label>
+          <label class="f"><span>Hasta *</span><input type="date" name="hasta" value="${addDays(hoy, 1)}"></label>
+        </div>
+        <label id="asPrinc" style="display:flex;gap:8px;align-items:center;margin:10px 0"><input type="checkbox" name="principal"> Que sea su moto principal (sale seleccionada primero)</label>
+        <div id="asNueva" class="hidden"><div class="banner b-info small">Esta placa no está registrada: se creará la moto con estos datos.</div>
+          ${photoField('foto_id', null, 'Foto de la moto', '🏍️')}
+          <div class="fgrid">
+            <label class="f"><span>Marca</span><input type="text" name="marca"></label>
+            <label class="f"><span>Modelo</span><input type="text" name="modelo"></label>
+            <label class="f"><span>¿De quién es?</span><select name="propiedad"><option value="propia">Del mensajero</option><option value="empresa">De la empresa</option><option value="alquilada">Alquilada</option></select></label>
+            <label class="f"><span>Dueño / arrendador</span><input type="text" name="propietario"></label>
+            <label class="f"><span>🛡 Vence SOAT</span><input type="date" name="soat_vence"></label>
+            <label class="f"><span>🔧 Vence tecnomecánica</span><input type="date" name="tecno_vence"></label>
+          </div></div>
+        <div class="actions"><button type="button" class="btn sec" id="asC">Cancelar</button><button class="btn">Asignar</button></div>
+      </form>`);
+    const f = b.querySelector('#asf');
+    bindPhotoFields(b, 'moto_registro');
+    const sync = () => {
+      const temp = f.tipo.value === 'temporal';
+      b.querySelector('#asFechas').classList.toggle('hidden', !temp);
+      b.querySelector('#asPrinc').classList.toggle('hidden', temp);
+      if (temp && f.propiedad && !f.propiedad.dataset.touched) f.propiedad.value = 'alquilada';
+      if (!opts.userId) return;
+      const pl = f.placa.value.replace(/[^A-Za-z0-9]/g, '').toUpperCase(), m = motoList.find(x => x.placa === pl);
+      b.querySelector('#asNueva').classList.toggle('hidden', !!m || pl.length < 5);
+      b.querySelector('#asInfo').innerHTML = m ? `✓ ${esc([m.marca, m.modelo].filter(Boolean).join(' ') || 'Moto registrada')} · ${PROP[m.propiedad]}${m.asignados.length ? ' · la usa: ' + m.asignados.map(a => esc(a.nombre)).join(', ') : ''}` : '';
+    };
+    f.addEventListener('change', e => { if (e.target.name === 'propiedad') e.target.dataset.touched = 1; sync(); });
+    if (opts.userId) f.placa.addEventListener('input', sync);
+    sync();
+    b.querySelector('#asC').onclick = () => (opts.back ? opts.back() : closeModal());
+    f.onsubmit = async e => {
+      e.preventDefault();
+      const data = formData(f);
+      data.principal = f.principal.checked; data.foto_id = fotoVal(data.foto_id);
+      const uid = opts.userId || Number(data.user_id);
+      if (opts.motoId) data.moto_id = opts.motoId;
+      try {
+        await api('POST', `/api/admin/mensajeros/${uid}/motos`, data);
+        toast('Moto asignada'); USERS_CACHE = null;
+        if (opts.after) opts.after(); else closeModal();
+        if (TAB === 'motos') motos();
+      } catch (er) { toast(er.message, 4500); }
+    };
+  }
+
+  async function showMoto(mid, back, after) {
+    const m = await api('GET', '/api/admin/motos/' + mid);
+    const again = () => showMoto(mid, back, after);
+    const changed = () => { USERS_CACHE = null; if (TAB === 'motos') motos(); after && after(); again(); };
+    const b = modal(`${back ? '<button class="btn sm sec back" id="bkM">← Volver</button>' : ''}
+      <div class="mhead">
+        ${m.foto_id ? `<a href="${fotoUrl(m.foto_id)}" target="_blank" rel="noopener"><img class="mbig" src="${fotoUrl(m.foto_id)}" alt=""></a>` : '<span class="mbig none">🏍️</span>'}
+        <div style="flex:1;min-width:200px">${plate(m.placa)}
+          <h2 style="margin:8px 0 2px">${esc([m.marca, m.modelo].filter(Boolean).join(' ') || 'Moto sin marca')}</h2>
+          <div class="muted small">${PROP[m.propiedad]}${m.propietario ? ' · Dueño: ' + esc(m.propietario) : ''}${m.color ? ' · ' + esc(m.color) : ''}${m.sede ? ' · 🏢 ' + esc(m.sede) : ''}</div>
+          ${m.notas ? `<div class="small" style="margin-top:4px">📝 ${esc(m.notas)}</div>` : ''}
+        </div>
+        <div class="pf-act"><button class="btn sm sec" id="mEdit">✏️ Editar</button></div>
+      </div>
+      ${m.por_revisar ? '<div class="banner b-warn">Un mensajero registró esta moto al hacer la inspección. Revisa y completa sus datos (SOAT, tecnomecánica, foto) y toca <b>Guardar</b>.</div>' : ''}
+      ${!m.active ? '<div class="banner b-info">Moto inactiva: no se puede asignar.</div>' : ''}
+      <div class="mgrid">${m.documentos.map(d => `<div class="pf-doc ${d.estado}"><div class="small muted">${d.label === 'SOAT' ? '🛡' : '🔧'} ${esc(d.label)}</div><b>${d.vence ? fF(d.vence) : '—'}</b><div class="small">${DOC_TXT(d)}</div></div>`).join('')}</div>
+      <div class="grid2">
+        <section><div class="pf-bar"><h3>Quién la usa</h3>${m.active ? '<button class="btn sm" id="mAsig">+ Asignar</button>' : ''}</div>
+          ${m.asignaciones.length ? `<ul class="list pf-list">${m.asignaciones.map(a => `<li><span class="link" data-u="${a.user_id}">${esc(a.nombre)}</span><span>${asigTag(a)}
+            <button class="btn sm sec" data-quitar="${a.id}" data-placa="${esc(m.placa)}">Quitar</button></span></li>`).join('')}</ul>` : '<p class="muted small">Nadie la tiene asignada.</p>'}</section>
+        <section><h3>Últimas inspecciones con esta moto</h3>
+          ${m.inspecciones.length ? `<ul class="list pf-list">${m.inspecciones.map(i => `<li class="click" data-i="${i.id}"><span>${fF(i.fecha)} · ${esc(i.full_name)}${i.moto_origen === 'temporal' ? ' <span class="small muted">(por días)</span>' : i.moto_origen === 'otra' ? ' <span class="small muted">(otra moto)</span>' : ''}</span>${pill(i.resultado)}</li>`).join('')}</ul>` : '<p class="muted small">Todavía no hay inspecciones.</p>'}</section>
+      </div>`, true);
+    if (back) b.querySelector('#bkM').onclick = back;
+    b.querySelector('#mEdit').onclick = () => editMoto(m, changed);
+    if (m.active) b.querySelector('#mAsig').onclick = () => asignarDialog({ motoId: m.id, placa: m.placa, after: changed, back: again });
+    bindMotoCards(b, changed);
+    b.querySelectorAll('[data-u]').forEach(x => x.onclick = () => showProfile(Number(x.dataset.u)));
+    b.querySelectorAll('li[data-i]').forEach(x => x.onclick = () => showInspection(x.dataset.i, null, again));
+  }
+
+  function editMoto(m, after) {
+    const isNew = !m; m = m || { active: true, propiedad: 'propia' };
+    const v = k => esc(m[k] || '');
+    const sedeOpts = META.sedes.filter(x => x.active || String(x.id) === String(m.sede_id));
+    const sedeDef = m.sede_id || SEDE || (sedeOpts.length === 1 ? sedeOpts[0].id : '');
+    const b = modal(`<h2>${isNew ? 'Nueva moto' : 'Editar moto ' + esc(m.placa)}</h2>
+      <form id="mf" autocomplete="off">
+        ${photoField('foto_id', m.foto_id, 'Foto de la moto', '🏍️')}
+        <div class="fgrid">
+          <label class="f"><span>Placa *</span><input type="text" name="placa" value="${v('placa')}" required maxlength="8" style="text-transform:uppercase" placeholder="ABC12D"></label>
+          <label class="f"><span>Marca</span><input type="text" name="marca" value="${v('marca')}"></label>
+          <label class="f"><span>Modelo</span><input type="text" name="modelo" value="${v('modelo')}"></label>
+          <label class="f"><span>Color</span><input type="text" name="color" value="${v('color')}"></label>
+          <label class="f"><span>¿De quién es?</span><select name="propiedad">${Object.entries(PROP).map(([k, t]) => `<option value="${k}" ${m.propiedad === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+          <label class="f"><span>Dueño / arrendador</span><input type="text" name="propietario" value="${v('propietario')}"></label>
+          <label class="f"><span>🛡 Vence SOAT</span><input type="date" name="soat_vence" value="${v('soat_vence')}"></label>
+          <label class="f"><span>🔧 Vence tecnomecánica</span><input type="date" name="tecno_vence" value="${v('tecno_vence')}"></label>
+          <label class="f"><span>Sede *</span><select name="sede_id" required>${sedeOpts.length > 1 ? '<option value="">Elige la sede…</option>' : ''}${sedeOpts.map(x => `<option value="${x.id}" ${String(x.id) === String(sedeDef) ? 'selected' : ''}>${esc(x.nombre)}</option>`).join('')}</select></label>
+        </div>
+        <label class="f"><span>Notas</span><textarea name="notas" maxlength="500" rows="2">${v('notas')}</textarea></label>
+        ${isNew ? '' : `<label style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="checkbox" name="active" ${m.active ? 'checked' : ''}> Moto activa</label>`}
+        <div class="actions">${isNew ? '' : '<button type="button" class="btn sm danger" id="delM">Borrar</button><span style="flex:1"></span>'}
+          <button type="button" class="btn sec" id="cM">Cancelar</button><button class="btn">${isNew ? 'Crear moto' : 'Guardar'}</button></div>
+      </form>`);
+    bindPhotoFields(b, 'moto_registro');
+    b.querySelector('#cM').onclick = () => (isNew ? closeModal() : showMoto(m.id));
+    b.querySelector('#mf').onsubmit = async e => {
+      e.preventDefault();
+      const data = formData(e.target);
+      data.foto_id = fotoVal(data.foto_id);
+      if (!isNew) data.active = e.target.active.checked;
+      try {
+        if (isNew) await api('POST', '/api/admin/motos', data); else await api('PUT', '/api/admin/motos/' + m.id, data);
+        toast(isNew ? 'Moto creada' : 'Moto guardada'); USERS_CACHE = null;
+        if (isNew) { closeModal(); after && after(); } else after && after();
+      } catch (er) { toast(er.message, 4500); }
+    };
+    if (!isNew) b.querySelector('#delM').onclick = async () => {
+      const ok = await ask({ tone: 'danger', icon: '🗑', title: `¿Borrar la moto ${m.placa}?`, message: 'Se quita a todos los mensajeros. Si tiene inspecciones, queda inactiva y su historial se conserva.', confirmText: 'Sí, borrar' });
+      if (!ok) return;
+      try {
+        const r = await api('DELETE', '/api/admin/motos/' + m.id);
+        closeModal(); toast(r.modo === 'definitivo' ? 'Moto borrada' : 'La moto tenía historial: quedó inactiva', 4000); if (TAB === 'motos') motos();
+      } catch (er) { toast(er.message); }
+    };
+  }
+
+  async function motos() {
+    const list = await api('GET', '/api/admin/motos');
+    let filtro = '', q = '';
+    main.innerHTML = `<div class="bar"><label class="f grow"><span>Buscar</span><input type="search" id="ms" placeholder="Placa, marca o mensajero"></label>
+      <button class="btn" id="newM" style="align-self:flex-end">+ Nueva moto</button></div>
+      <div class="chips" id="mfil" style="margin-bottom:10px"></div><div id="ml"></div>`;
+    const tests = {
+      '': () => true,
+      revisar: m => m.por_revisar,
+      sinasignar: m => m.active && !m.asignados.length,
+      dias: m => m.asignados.some(a => a.tipo === 'temporal'),
+      alquiladas: m => m.propiedad === 'alquilada',
+      docs: m => m.documentos.some(d => d.estado === 'vencido' || d.estado === 'por_vencer'),
+      inactivas: m => !m.active,
+    };
+    const names = { '': 'Todas', revisar: 'Por revisar', sinasignar: 'Sin asignar', dias: 'Por días', alquiladas: 'Alquiladas', docs: 'Documentos por vencer o vencidos', inactivas: 'Inactivas' };
+    const draw = () => {
+      $('mfil').innerHTML = Object.keys(names).map(k => { const n = list.filter(tests[k]).length; return k && !n ? '' : `<button class="chip ${filtro === k ? 'on' : ''}" data-f="${k}">${names[k]} (${n})</button>`; }).join('');
+      $('mfil').querySelectorAll('[data-f]').forEach(b => b.onclick = () => { filtro = b.dataset.f; draw(); });
+      const f = q.toLowerCase();
+      const rows = list.filter(tests[filtro]).filter(m => !f || [m.placa, m.marca, m.modelo, m.propietario, ...m.asignados.map(a => a.nombre)].join(' ').toLowerCase().includes(f));
+      $('ml').innerHTML = rows.length ? `<div class="mlist">${rows.map(m => `<article class="mcard3 ${m.active ? '' : 'off'}" data-moto="${m.id}">
+          ${m.foto_id ? `<img class="mph" src="${fotoUrl(m.foto_id)}" alt="" loading="lazy">` : '<span class="mph none">🏍️</span>'}
+          <div class="mbody"><div class="mtop"><span class="mini-plate">${esc(m.placa)}</span>${m.por_revisar ? '<span class="pill p-bad">Por revisar</span>' : ''}${m.active ? '' : '<span class="pill p-na">Inactiva</span>'}</div>
+            <div class="small"><b>${esc([m.marca, m.modelo].filter(Boolean).join(' ') || 'Sin marca')}</b> <span class="muted">· ${PROP[m.propiedad]}</span></div>
+            <div class="small muted">${m.asignados.length ? '👤 ' + m.asignados.map(a => esc(a.nombre) + (a.tipo === 'temporal' ? ` (${fCorta(a.desde)}–${fCorta(a.hasta)})` : '')).join(', ') : 'Sin asignar'}${multiSede() && m.sede ? ' · 🏢 ' + esc(m.sede) : ''}</div>
+            <div class="mdocs">${motoDocs(m)}</div>
+            <div class="small muted">Última inspección: ${fF(m.ultima_inspeccion)} ${m.ultimo_resultado ? pill(m.ultimo_resultado) : ''}</div></div>
+        </article>`).join('')}</div>` : '<div class="empty">No hay motos con este filtro.</div>';
+      $('ml').querySelectorAll('[data-moto]').forEach(c => c.onclick = () => showMoto(Number(c.dataset.moto)));
+    };
+    $('ms').oninput = e => { q = e.target.value; draw(); };
+    $('newM').onclick = () => editMoto(null, motos);
+    draw();
   }
 
   // =====================================================================
