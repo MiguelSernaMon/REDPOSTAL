@@ -163,6 +163,8 @@
       <h2>Indicadores</h2>
       ${kp([[pct(k.cumplimiento), `Cumplimiento (${k.hechos}/${k.esperados})`, tone(k.cumplimiento)], [pct(k.a_tiempo), 'A tiempo', tone(k.a_tiempo)], [k.faltantes, 'Días-mensajero sin inspección', k.faltantes ? 'bad' : 'ok'], [k.tardios, 'Tardías', k.tardios ? 'warn' : '']])}
       ${kp([[k.total_inspecciones, 'Inspecciones registradas'], [`${k.no_aptos}`, `NO aptas (${pct(k.tasa_no_apto)})`, k.no_aptos ? 'bad' : 'ok'], [d.hallazgos.abiertos + d.hallazgos.en_proceso, `Hallazgos abiertos, ${d.hallazgos.vencidos} vencidos`, d.hallazgos.vencidos ? 'bad' : ''], [d.documentos.vencidos, `Documentos vencidos, ${d.documentos.por_vencer} por vencer`, d.documentos.vencidos ? 'bad' : 'ok']])}
+      <h2>Tendencia de diligenciamiento</h2>
+      ${window.RP_TEND.grafico(d.serie, { modo: 'impreso' })}
       <div class="two avoid">
         <div><h2>Resultados</h2><table class="g"><thead><tr><th>Resultado</th><th class="n">Cantidad</th><th class="n">%</th></tr></thead><tbody>
           ${['Apto', 'Apto con Observaciones', 'No Apto'].map(x => `<tr><td>${pl(x)}</td><td class="n">${R[x]}</td><td class="n">${Math.round(R[x] / tot * 1000) / 10}%</td></tr>`).join('')}</tbody></table></div>

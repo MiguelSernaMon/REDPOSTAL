@@ -411,6 +411,8 @@ const MIGRATIONS = [
      valor TEXT,
      PRIMARY KEY (liquidacion_id, campo_id)
    );`,
+  `ALTER TABLE inspections ADD COLUMN revisada_por INTEGER REFERENCES users(id);
+   ALTER TABLE inspections ADD COLUMN revisada_at TIMESTAMPTZ;`,
 ];
 
 async function migrate() {

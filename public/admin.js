@@ -164,7 +164,7 @@
   let liqScript = null;
   function liquidacion(view) {
     if (!liqScript) liqScript = new Promise((res, rej) => {
-      const sc = document.createElement('script'); sc.src = '/liq-admin.js?v=11';
+      const sc = document.createElement('script'); sc.src = '/liq-admin.js?v=12';
       sc.onload = res; sc.onerror = () => { liqScript = null; rej(new Error('No se pudo cargar el módulo de liquidación')); };
       document.body.appendChild(sc);
     });
@@ -180,17 +180,23 @@
   // =====================================================================
   // RESUMEN
   // =====================================================================
+  let DASH_RELOAD = null;
+  const cop = n => { const v = Math.round(Number(n) || 0); return (v < 0 ? '−$' : '$') + Math.abs(v).toLocaleString('es-CO'); };
+  const plural = (n, uno, muchos) => n === 1 ? uno : muchos;
   async function resumen() {
-    main.innerHTML = rangeBar(`<button class="btn sm sec" id="rf" style="align-self:center">Actualizar</button>
-      <span class="grow"></span><button class="btn sm sec" id="prDay" style="align-self:center">Reporte del día</button>
-      <button class="btn sm sec" id="prPer" style="align-self:center">Reporte del periodo</button>`) + '<div id="dash"><p class="muted">Cargando…</p></div>';
-    $('prPer').onclick = () => printDoc({ tipo: 'periodo', ...RANGE });
-    $('prDay').onclick = printDayDialog;
+    main.innerHTML = '<div id="dash"><p class="muted">Cargando…</p></div>';
     const load = async () => {
-      const d = await api('GET', '/api/admin/dashboard?' + qs(RANGE));
-      renderDash(d);
+      try {
+        const d = await api('GET', '/api/admin/dashboard?' + qs(RANGE));
+        renderDash(d);
+      } catch (e) {
+        const box = document.getElementById('dash'); if (!box) return;
+        // Un error nunca se presenta como "Todo al día"
+        box.innerHTML = `<div class="banner b-bad">${I('circle-alert')}<span>No se pudo cargar el resumen. Revisa la conexión e intenta de nuevo.</span><button class="btn sm sec" id="reint" type="button">Reintentar</button></div>`;
+        $('reint').onclick = load;
+      }
     };
-    bindRange(load); $('rf').onclick = load;
+    DASH_RELOAD = load;
     await load();
     refreshTimer = setInterval(() => { if (!document.hidden && TAB === 'resumen' && $('modal').classList.contains('hidden')) load().catch(() => {}); }, 120000);
   }
@@ -204,80 +210,133 @@
   }
 
   function renderDash(d) {
-    const h = d.hoy, k = d.kpis;
-    const hoyPct = h.activos ? Math.round(h.diligenciados / h.activos * 100) : 0;
-    let hoyMsg;
-    if (!h.dia_laboral) hoyMsg = `<div class="banner b-info">Hoy ${h.festivo ? 'es festivo: ' + esc(h.festivo) : 'no es día laboral'}. No se esperan inspecciones.</div>`;
-    else if (!h.pendientes.length) hoyMsg = `<div class="banner b-ok">${I('circle-check')}<span>Todos los mensajeros activos diligenciaron hoy.</span></div>`;
-    else {
-      const lim = h.limites.length === 1 ? `límite ${h12(h.limites[0])}` : `límites ${h.limites.map(h12).join(' / ')} según sede`;
-      const enPlazo = h.pendientes.length - h.vencidos;
-      hoyMsg = `<div class="banner ${h.vencidos ? 'b-bad' : 'b-warn'}">${h.vencidos ? I('circle-alert') : I('triangle-alert')}<span>${h.vencidos ? `${h.vencidos} mensajero(s) no diligenciaron antes del límite. ` : ''}${enPlazo ? `${enPlazo} aún en plazo. ` : ''}${lim}; ahora ${h12(h.hora)}.</span></div>`;
-    }
+    const h = d.hoy, A = h.acciones || { tardias: [], no_aptas: [], liq_por_revisar: 0 }, C = d.comparativos, k = d.kpis;
+    const vencidos = h.pendientes.filter(p => p.vencido), plazo = h.pendientes.filter(p => !p.vencido);
 
-    const serie = d.serie, maxE = Math.max(1, ...serie.map(s => s.esperados));
-    const chart = serie.length ? `<div class="chart">${serie.map(s => {
-      const ok = s.hechos - s.tardios, miss = s.esperados - s.hechos;
-      const H = v => `${(v / maxE) * 100}%`;
-      return `<div class="col" title="${fF(s.fecha)}: ${s.hechos}/${s.esperados} (${s.tardios} tarde, ${miss} sin diligenciar)">
-        <div class="seg-ok" style="height:${H(ok)}"></div><div class="seg-late" style="height:${H(s.tardios)}"></div><div class="seg-miss" style="height:${H(miss)}"></div></div>`;
-    }).join('')}</div><div class="xlab"><span>${fShort(serie[0].fecha)}</span><span>${fShort(serie[serie.length - 1].fecha)}</span></div>
-    <div class="legend"><span><i style="background:var(--ok)"></i>A tiempo</span><span><i style="background:var(--warn)"></i>Tarde</span><span><i style="background:var(--bad)"></i>Sin diligenciar</span></div>`
-      : '<div class="empty">Sin días laborales en el rango.</div>';
+    // ---- Bloque 1: ¿qué necesito hacer hoy? Solo lo que tiene 1 o más, del más urgente al menos urgente
+    const acc = [];
+    if (vencidos.length) acc.push({ key: 'pend', tone: 'bad', n: vencidos.length, txt: plural(vencidos.length, 'mensajero sin diligenciar', 'mensajeros sin diligenciar'),
+      lista: vencidos.map(p => `<li><span><button class="linkbtn" type="button" data-pend="${p.id}">${esc(p.nombre)}</button> <span class="muted small">${esc(p.placa || '')}${multiSede() && p.sede ? ', ' + esc(p.sede) : ''}</span></span>
+        <span class="acc-acts">${p.telefono ? `<a class="btn sm sec" href="tel:${esc(p.telefono)}" aria-label="Llamar a ${esc(p.nombre)}">${I('phone')} Llamar</a>` : '<span class="muted small">Sin teléfono</span>'}
+        ${p.telefono && wa(p.telefono) ? `<a class="btn sm sec" target="_blank" rel="noopener" href="${wa(p.telefono)}" aria-label="WhatsApp a ${esc(p.nombre)}">WhatsApp</a>` : ''}</span></li>`).join('') });
+    if (A.tardias.length) acc.push({ key: 'tard', tone: 'warn', n: A.tardias.length, txt: plural(A.tardias.length, 'inspección tardía sin revisar', 'inspecciones tardías sin revisar'),
+      lista: A.tardias.map(t => `<li><span><button class="linkbtn" type="button" data-ins="${t.id}">${esc(t.full_name)}</button> <span class="muted small">${esc(t.placa || '')} · ${h12(t.hora_local)}</span></span>
+        <span class="acc-acts"><button class="btn sm sec" type="button" data-rev="${t.id}">Marcar revisada</button></span></li>`).join('') });
+    if (A.no_aptas.length) acc.push({ key: 'noapto', tone: 'bad', n: A.no_aptas.length, txt: plural(A.no_aptas.length, 'moto no apta sin cerrar', 'motos no aptas sin cerrar'),
+      lista: A.no_aptas.map(x => `<li><span><b>${esc(x.full_name)}</b> <span class="muted small">${esc(x.placa || '')} · ${h12(x.hora_local)}</span></span>
+        <span class="acc-acts"><button class="btn sm sec" type="button" data-ins="${x.id}">Ver inspección</button></span></li>`).join('') });
+    if (A.liq_por_revisar) acc.push({ key: 'liq', tone: 'warn', n: A.liq_por_revisar, txt: plural(A.liq_por_revisar, 'liquidación por revisar', 'liquidaciones por revisar'),
+      lista: `<li><span>La más antigua es del ${fF(A.liq_desde)}.</span><span class="acc-acts"><button class="btn sm" type="button" id="irLiq">Abrir la hoja más antigua</button></span></li>` });
+    if (d.hallazgos.vencidos) acc.push({ key: 'hall', tone: 'bad', n: d.hallazgos.vencidos, txt: plural(d.hallazgos.vencidos, 'hallazgo vencido', 'hallazgos vencidos'),
+      lista: `<li><span>Sin cerrar y con fecha de compromiso vencida.</span><span class="acc-acts"><button class="btn sm" type="button" id="irHall">Ver hallazgos</button></span></li>` });
 
-    const tot = d.kpis.total_inspecciones || 1, R = d.resultados;
+    const nolab = h.dia_laboral ? '' : `<p class="small muted">Hoy ${h.festivo ? 'es festivo: ' + esc(h.festivo) : 'no es día laboral'}. No se esperan inspecciones.</p>`;
+    const accBar = acc.length
+      ? `<div class="acc-bar" role="group" aria-label="Pendientes de hoy">${acc.map(a => `<button type="button" class="acc-btn tone-${a.tone}" data-acc="${a.key}" aria-expanded="false" aria-controls="accLista"><b>${a.n}</b> ${esc(a.txt)}</button>`).join('')}</div><div id="accLista" class="acc-lista hidden"></div>`
+      : `<p class="acc-ok">${I('circle-check')}<b>Todo al día</b></p>`;
+    const plazoTxt = plazo.length ? `<p class="small muted">${plazo.length} ${plural(plazo.length, 'mensajero tiene', 'mensajeros tienen')} plazo hasta las ${[...new Set(plazo.map(p => h12(p.hora_limite)))].join(' / ')}.</p>` : '';
+
+    // ---- Bloque 2: ¿cómo va la operación?
+    const cmp = (c, f) => {
+      if (c.sin_dato) return 'Sin dato comparable';
+      if (c.parcial) return `El ${c.dia_ref} pasado cerró en ${f(c.ref)}`;
+      const diff = c.hoy - c.ref;
+      return diff === 0 ? `Igual que el ${c.dia_ref} pasado` : diff > 0 ? `${f(diff)} más que el ${c.dia_ref} pasado` : `${f(-diff)} menos que el ${c.dia_ref} pasado`;
+    };
+    const P = C.paquetes, E = C.efectivo, CU = C.cumplimiento;
+    const cuDiff = CU.sin_dato ? null : Math.round((CU.hoy - CU.ref) * 10) / 10;
+    const cuTxt = CU.sin_dato ? 'Sin dato comparable'
+      : cuDiff === 0 ? 'Igual que la semana pasada'
+      : `${Math.abs(cuDiff)} ${Math.abs(cuDiff) === 1 ? 'punto' : 'puntos'} ${cuDiff > 0 ? 'más' : 'menos'} que la semana pasada`;
+    const cuEstado = CU.sin_dato || CU.hoy == null ? '' : CU.hoy >= 95 ? 'ok' : CU.hoy >= 80 ? 'warn' : 'bad';
+    const cuEtiq = { ok: 'En meta (95 % o más)', warn: 'Bajo la meta', bad: 'Muy por debajo de la meta' }[cuEstado] || '';
+    const fig = (label, valor, nota, tone) => `<div class="fig"><div class="fig-l">${label}</div><div class="fig-v ${tone || ''}">${valor}</div><div class="fig-s small">${nota}</div></div>`;
+    const figs = [fig('Paquetes del día', P.hoy, cmp(P, n => String(n)), '')];
+    if (C.hay_liquidacion) figs.push(fig('Efectivo a entregar', cop(E.hoy), `Aprobado ${cop(E.aprobado)} · sin aprobar ${cop(E.sin_aprobar)}<br>${cmp(E, cop)}`, ''));
+    figs.push(fig('Cumplimiento de diligenciamiento', pct(CU.hoy), `${cuTxt}${cuEtiq ? '. ' + cuEtiq : ''}<br>${CU.parcial ? 'De lunes a ayer, porque hoy sigue abierto.' : 'De lunes a hoy.'}`, cuEstado));
+
+    // ---- Bloque 3: ¿cómo viene la tendencia?
+    const ind = (v, l, tone) => `<div class="ind-i ${tone || ''}"><dt>${l}</dt><dd>${v}</dd></div>`;
+    const indicadores = [
+      ind(`${k.hechos}/${k.esperados}`, 'Diligenciadas sobre esperadas'),
+      ind(pct(k.a_tiempo), 'Diligenciadas a tiempo', k.a_tiempo >= 95 ? 'ok' : 'warn'),
+      ind(k.faltantes, 'Días-mensajero sin inspección', k.faltantes ? 'bad' : 'ok'),
+      ind(k.tardios, 'Inspecciones tardías', k.tardios ? 'warn' : ''),
+      ind(`${k.no_aptos} (${pct(k.tasa_no_apto)})`, 'Resultados NO apto', k.no_aptos ? 'bad' : 'ok'),
+      ind(d.hallazgos.abiertos + d.hallazgos.en_proceso, `Hallazgos abiertos, ${d.hallazgos.vencidos} vencidos`, d.hallazgos.vencidos ? 'bad' : ''),
+      ind(d.documentos.vencidos, `Documentos vencidos, ${d.documentos.por_vencer} por vencer`, d.documentos.vencidos ? 'bad' : d.documentos.por_vencer ? 'warn' : 'ok'),
+      ind(d.hallazgos.dias_cierre ?? '—', 'Días promedio de cierre de hallazgos'),
+    ].join('');
+    const R = d.resultados, tot = k.total_inspecciones || 1;
     const maxF = Math.max(1, ...d.top_fallas.map(f => f.n));
 
     document.getElementById('dash').innerHTML = `
-      <section class="card"><h3>Hoy, ${fF(h.fecha)}</h3>${hoyMsg}
-        <div class="kpis">
-          <div class="kpi ${!h.dia_laboral ? '' : hoyPct >= 95 ? 'ok' : hoyPct >= 70 ? 'warn' : 'bad'}"><div class="v">${h.diligenciados}/${h.activos}</div><div class="l">Diligenciados hoy (${hoyPct}%)</div></div>
-          <div class="kpi ${h.tardios ? 'warn' : ''}"><div class="v">${h.tardios}</div><div class="l">Tardíos hoy</div></div>
-          <div class="kpi ${h.no_aptos.length ? 'bad' : 'ok'}"><div class="v">${h.no_aptos.length}</div><div class="l">Motos NO aptas hoy</div></div>
-          <div class="kpi ${h.con_observaciones ? 'warn' : ''}"><div class="v">${h.con_observaciones}</div><div class="l">Aptas con observaciones</div></div>
-        </div>
-        <div class="grid2">
-          <div><b>Pendientes de diligenciar</b>${h.pendientes.length ? `<ul class="list">${h.pendientes.map(p => `<li><span class="link" data-pend="${p.id}">${p.vencido ? I('circle-alert') : I('clock')} ${esc(p.nombre)} <span class="muted small">${esc(p.placa || '')}${multiSede() && p.sede ? ', ' + esc(p.sede) : ''}</span></span>
-            <span>${p.telefono ? `<a class="btn sm sec" href="tel:${esc(p.telefono)}" aria-label="Llamar" title="Llamar">${I('phone')}</a> ${wa(p.telefono) ? `<a class="btn sm sec" target="_blank" rel="noopener" href="${wa(p.telefono)}">WhatsApp</a>` : ''}` : '<span class="muted small">sin teléfono</span>'}</span></li>`).join('')}</ul>` : '<p class="muted small">Ninguno.</p>'}</div>
-          <div><b>Motos NO aptas hoy</b>${h.no_aptos.length ? `<ul class="list">${h.no_aptos.map(p => `<li><span>${esc(p.nombre)} <span class="muted small">${esc(p.placa)}</span></span><span class="small muted">${h12(p.hora)}</span></li>`).join('')}</ul>` : '<p class="muted small">Ninguna.</p>'}</div>
-        </div>
+      <section class="hoy" aria-labelledby="hoyT">
+        <h2 id="hoyT" class="sec-t">¿Qué necesito hacer hoy? <span class="muted small">${fF(h.fecha)}, hora ${h12(h.hora)}</span></h2>
+        ${nolab}${accBar}${plazoTxt}
       </section>
 
-      <div class="kpis">
-        <div class="kpi ${k.cumplimiento >= 95 ? 'ok' : k.cumplimiento >= 80 ? 'warn' : 'bad'}"><div class="v">${pct(k.cumplimiento)}</div><div class="l">Cumplimiento de diligenciamiento (${k.hechos}/${k.esperados})</div></div>
-        <div class="kpi ${k.a_tiempo >= 95 ? 'ok' : 'warn'}"><div class="v">${pct(k.a_tiempo)}</div><div class="l">Diligenciadas a tiempo</div></div>
-        <div class="kpi ${k.faltantes ? 'bad' : 'ok'}"><div class="v">${k.faltantes}</div><div class="l">Días-mensajero sin inspección</div></div>
-        <div class="kpi ${k.tardios ? 'warn' : ''}"><div class="v">${k.tardios}</div><div class="l">Inspecciones tardías</div></div>
-        <div class="kpi ${k.no_aptos ? 'bad' : 'ok'}"><div class="v">${k.no_aptos}</div><div class="l">Resultados NO apto (${pct(k.tasa_no_apto)})</div></div>
-        <div class="kpi ${d.hallazgos.vencidos ? 'bad' : ''}"><div class="v">${d.hallazgos.abiertos + d.hallazgos.en_proceso}</div><div class="l">Hallazgos abiertos, ${d.hallazgos.vencidos} vencidos</div></div>
-        <div class="kpi ${d.documentos.vencidos ? 'bad' : d.documentos.por_vencer ? 'warn' : 'ok'}"><div class="v">${d.documentos.vencidos}</div><div class="l">Documentos vencidos, ${d.documentos.por_vencer} por vencer</div></div>
-        <div class="kpi"><div class="v">${d.hallazgos.dias_cierre ?? '—'}</div><div class="l">Días promedio de cierre de hallazgos</div></div>
-      </div>
+      <section class="op" aria-labelledby="opT">
+        <h2 id="opT" class="sec-t">¿Cómo va la operación?</h2>
+        <div class="fig3">${figs.join('')}</div>
+      </section>
+
+      <section class="card tend-card" aria-labelledby="tendT">
+        <div class="tend-head">
+          <h2 id="tendT" class="sec-t">¿Cómo viene la tendencia?</h2>
+          ${rangeBar(`<button class="btn sm sec" id="rf" type="button">Actualizar</button><button class="btn sm sec" id="prDay" type="button">Reporte del día</button><button class="btn sm sec" id="prPer" type="button">Reporte del periodo</button>`)}
+        </div>
+        ${d.serie.length ? window.RP_TEND.grafico(d.serie, { modo: 'pantalla' }) : '<div class="empty">Sin días en el rango.</div>'}
+        <h3 class="sec-t">Indicadores del periodo</h3>
+        <dl class="ind">${indicadores}</dl>
+      </section>
 
       <div class="grid2">
-        <section class="card"><h3>Diligenciamiento diario</h3>${chart}</section>
         <section class="card"><h3>Resultados de inspección (${d.kpis.total_inspecciones})</h3>
           <div class="stack"><div style="width:${R['Apto'] / tot * 100}%;background:var(--ok)"></div><div style="width:${R['Apto con Observaciones'] / tot * 100}%;background:var(--warn)"></div><div style="width:${R['No Apto'] / tot * 100}%;background:var(--bad)"></div></div>
           <div class="legend"><span><i style="background:var(--ok)"></i>Apto ${R['Apto']}</span><span><i style="background:var(--warn)"></i>Con observaciones ${R['Apto con Observaciones']}</span><span><i style="background:var(--bad)"></i>No apto ${R['No Apto']}</span></div>
           <h3 style="margin-top:var(--s4)">Ítems que más fallan</h3>
           ${d.top_fallas.length ? d.top_fallas.map(f => `<div class="hbar"><span>${esc(f.label)}${f.critico ? ' <span class="crit">CRÍTICO</span>' : ''}</span><div class="tr"><div class="fi ${f.critico ? 'bad' : ''}" style="width:${f.n / maxF * 100}%"></div></div><span class="num">${f.n}</span></div>`).join('') : '<p class="muted small">Sin fallas en el periodo.</p>'}
         </section>
+        ${d.sedes.length > 1 ? `<section class="card"><h3>Comparativo por sede</h3><div class="tscroll"><table class="t">
+          <thead><tr><th>Sede</th><th class="num">Mensajeros</th><th class="num">Esperadas</th><th class="num">Hechas</th><th class="num">Tardías</th><th class="num">No apto</th><th>Cumplimiento</th></tr></thead>
+          <tbody>${d.sedes.map(x => `<tr class="click" data-sd="${x.id}"><td><b>${esc(x.nombre)}</b></td><td class="num">${x.mensajeros}</td><td class="num">${x.esperados}</td><td class="num">${x.hechos}</td>
+            <td class="num">${x.tardios}</td><td class="num" style="${x.no_aptos ? 'color:var(--bad)' : ''}">${x.no_aptos}</td>
+            <td><div class="hbar" style="margin:0;grid-template-columns:1fr 54px"><div class="tr"><div class="fi ${x.cumplimiento != null && x.cumplimiento < 80 ? 'bad' : ''}" style="width:${x.cumplimiento || 0}%"></div></div><b class="num">${pct(x.cumplimiento)}</b></div></td></tr>`).join('')}</tbody></table></div>
+          <p class="muted small">Toca una sede para ver solo sus datos.</p></section>` : ''}
       </div>
-
-      ${d.sedes.length > 1 ? `<section class="card"><h3>Comparativo por sede</h3><div class="tscroll"><table class="t">
-        <thead><tr><th>Sede</th><th class="num">Mensajeros</th><th class="num">Esperadas</th><th class="num">Hechas</th><th class="num">Tardías</th><th class="num">No apto</th><th>Cumplimiento</th></tr></thead>
-        <tbody>${d.sedes.map(x => `<tr class="click" data-sd="${x.id}"><td><b>${esc(x.nombre)}</b></td><td class="num">${x.mensajeros}</td><td class="num">${x.esperados}</td><td class="num">${x.hechos}</td>
-          <td class="num">${x.tardios}</td><td class="num" style="${x.no_aptos ? 'color:var(--bad)' : ''}">${x.no_aptos}</td>
-          <td><div class="hbar" style="margin:0;grid-template-columns:1fr 54px"><div class="tr"><div class="fi ${x.cumplimiento != null && x.cumplimiento < 80 ? 'bad' : ''}" style="width:${x.cumplimiento || 0}%"></div></div><b class="num">${pct(x.cumplimiento)}</b></div></td></tr>`).join('')}</tbody></table></div>
-        <p class="muted small">Toca una sede para ver solo sus datos.</p></section>` : ''}
       <section class="card"><h3>Cumplimiento por mensajero</h3><div class="tscroll"><table class="t">
         <thead><tr><th>Mensajero</th>${multiSede() ? '<th>Sede</th>' : ''}<th>Placa</th><th class="num">Esperadas</th><th class="num">Hechas</th><th class="num">Faltantes</th><th class="num">Tardías</th><th class="num">No apto</th><th class="num">Cumplimiento</th></tr></thead>
         <tbody>${d.ranking.map(r => `<tr class="click" data-pf="${r.id}"><td>${esc(r.nombre)}</td>${multiSede() ? `<td class="small">${esc(r.sede || '')}</td>` : ''}<td>${esc(r.placa || '')}</td><td class="num">${r.esperados}</td><td class="num">${r.hechos}</td>
           <td class="num" style="${r.faltantes ? 'color:var(--bad);font-weight:700' : ''}">${r.faltantes}</td><td class="num" style="${r.tardios ? 'color:var(--warn)' : ''}">${r.tardios}</td>
           <td class="num" style="${r.no_aptos ? 'color:var(--bad)' : ''}">${r.no_aptos}</td><td class="num">${pct(r.cumplimiento)}</td></tr>`).join('') || '<tr><td colspan="8" class="empty">No hay mensajeros activos.</td></tr>'}</tbody></table></div></section>`;
+
+    // ---- Eventos
+    bindRange(DASH_RELOAD); $('rf').onclick = DASH_RELOAD;
+    $('prPer').onclick = () => printDoc({ tipo: 'periodo', ...RANGE });
+    $('prDay').onclick = printDayDialog;
+    document.querySelectorAll('#dash .dia-b').forEach(b => b.onclick = () => { RANGE.from = b.dataset.desde; RANGE.to = b.dataset.hasta; go('inspecciones'); });
     document.querySelectorAll('#dash [data-sd]').forEach(tr => tr.onclick = () => setSede(tr.dataset.sd));
     document.querySelectorAll('#dash [data-pf]').forEach(tr => tr.onclick = () => showProfile(Number(tr.dataset.pf)));
-    document.querySelectorAll('#dash [data-pend]').forEach(el => el.onclick = () => showProfile(Number(el.dataset.pend)));
+    const box = document.getElementById('accLista');
+    const mostrar = key => {
+      const a = acc.find(x => x.key === key);
+      const abrir = box.dataset.k !== key;
+      box.dataset.k = abrir ? key : '';
+      document.querySelectorAll('[data-acc]').forEach(b => b.setAttribute('aria-expanded', String(abrir && b.dataset.acc === key)));
+      if (!abrir) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+      box.classList.remove('hidden');
+      box.innerHTML = `<ul class="list acc-ul">${a.lista}</ul>`;
+      box.querySelectorAll('[data-pend]').forEach(el => el.onclick = () => showProfile(Number(el.dataset.pend)));
+      box.querySelectorAll('[data-ins]').forEach(el => el.onclick = () => showInspection(Number(el.dataset.ins), DASH_RELOAD));
+      box.querySelectorAll('[data-rev]').forEach(el => el.onclick = async () => {
+        try { await api('POST', '/api/admin/inspecciones/' + el.dataset.rev + '/revisar'); toast('Inspección marcada como revisada'); DASH_RELOAD(); }
+        catch (e) { toast(e.message || 'No se pudo marcar'); }
+      });
+      const liq = document.getElementById('irLiq'); if (liq) liq.onclick = () => { try { sessionStorage.setItem('liq_ir', A.liq_desde); } catch (e) { } go('liq-hoja'); };
+      const hall = document.getElementById('irHall'); if (hall) hall.onclick = () => go('hallazgos');
+    };
+    document.querySelectorAll('[data-acc]').forEach(b => b.onclick = () => mostrar(b.dataset.acc));
   }
 
   // =====================================================================

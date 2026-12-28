@@ -60,6 +60,94 @@ function clampRange(from, to) {
 
 const pct = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : null);
 
+
+const DIAS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+const diaSemana = d => new Date(d + 'T12:00:00Z').getUTCDay();
+const diaNombre = d => DIAS[diaSemana(d)];
+const lunesDe = d => T.addDays(d, -((diaSemana(d) + 6) % 7));
+const SEMANAS_DESDE = 62; // más de 62 días: la tendencia se agrupa por semana
+
+/** Qué requiere acción hoy: tardías sin revisar, no aptas con hallazgo abierto, liquidaciones enviadas sin aprobar. */
+async function accionesHoy(sedes, now) {
+  const p = [now.date];
+  const sf = sedeSql('i.sede_id', sedes, p);
+  const { rows: tardias } = await q(`SELECT i.id, i.user_id, i.full_name, i.placa, i.hora_local FROM inspections i
+    WHERE i.fecha=$1 AND i.tarde AND i.revisada_at IS NULL${sf} ORDER BY i.hora_local`, p);
+  const { rows: noAptas } = await q(`SELECT i.id, i.user_id, i.full_name, i.placa, i.hora_local FROM inspections i
+    WHERE i.fecha=$1 AND i.resultado='No Apto'${sf}
+      AND EXISTS (SELECT 1 FROM hallazgos h WHERE h.inspection_id=i.id AND h.estado<>'Cerrado')
+    ORDER BY i.hora_local`, p);
+  const p2 = [];
+  const sf2 = sedeSql('l.sede_id', sedes, p2);
+  const { rows: [lq] } = await q(`SELECT count(*)::int AS n, to_char(min(l.fecha),'YYYY-MM-DD') AS desde
+    FROM liquidaciones l WHERE l.estado='ENVIADA'${sf2}`, p2);
+  return { tardias, no_aptas: noAptas, liq_por_revisar: lq.n, liq_desde: lq.desde };
+}
+
+/** Paquetes, efectivo y cumplimiento de un día frente al mismo día de la semana anterior. */
+async function ventasDia(fecha, sedes) {
+  const p = [fecha];
+  const sf = sedeSql('l.sede_id', sedes, p);
+  const { rows: [r] } = await q(`SELECT count(*)::int AS n,
+      count(*) FILTER (WHERE l.estado IN ('EN_DILIGENCIAMIENTO','ENVIADA','OBSERVADA'))::int AS abiertas,
+      coalesce(sum((l.resultado->>'gestionadosTotales')::numeric),0) AS paquetes,
+      coalesce(sum((l.resultado->>'efectivoNeto')::numeric) FILTER (WHERE l.estado='APROBADA'),0) AS aprobado,
+      coalesce(sum((l.resultado->>'efectivoNeto')::numeric) FILTER (WHERE l.estado<>'APROBADA'),0) AS sin_aprobar
+    FROM liquidaciones l WHERE l.fecha=$1 AND l.estado<>'ANULADA' AND l.resultado IS NOT NULL${sf}`, p);
+  const aprobado = Number(r.aprobado), sinAprobar = Number(r.sin_aprobar);
+  return { n: r.n, abiertas: r.abiertas, paquetes: Number(r.paquetes), aprobado, sin_aprobar: sinAprobar, efectivo: aprobado + sinAprobar };
+}
+
+/** Cumplimiento de diligenciamiento entre dos fechas (ambas incluidas). */
+async function cumplimientoRango(from, to, sedes, settings, users) {
+  if (!from || !to || from > to) return null;
+  const p = [from, to];
+  const { rows } = await q(`SELECT user_id, fecha FROM inspections i WHERE i.fecha BETWEEN $1 AND $2${sedeSql('i.sede_id', sedes, p)}`, p);
+  const keys = new Set(rows.map(r => `${r.user_id}|${r.fecha}`));
+  let esperados = 0, hechos = 0;
+  forEachExpected(users, from, to, settings, (u, d, estado) => {
+    const k = `${u.id}|${d}`;
+    if (estado === 'pendiente' && !keys.has(k)) return; // aún tiene tiempo
+    esperados++; if (keys.has(k)) hechos++;
+  });
+  return { esperados, hechos, cumplimiento: pct(hechos, esperados) };
+}
+
+/** Comparativos de hoy. Si hoy sigue abierto (hay liquidaciones sin aprobar), no se compara un día parcial con uno completo. */
+async function comparativos(users, sedes, settings, now) {
+  const hoyV = await ventasDia(now.date, sedes);
+  const refFecha = T.addDays(now.date, -7);
+  const refV = await ventasDia(refFecha, sedes);
+  const parcial = hoyV.abiertas > 0;
+  const base = { fecha_ref: refFecha, dia_ref: diaNombre(refFecha), parcial, sin_dato: !refV.n || !hoyV.n };
+  const paquetes = { ...base, hoy: hoyV.paquetes, ref: refV.paquetes };
+  const efectivo = { ...base, hoy: hoyV.efectivo, ref: refV.efectivo, aprobado: hoyV.aprobado, sin_aprobar: hoyV.sin_aprobar, ref_aprobado: refV.aprobado };
+  // Cumplimiento de lunes a hoy; con el día abierto, de lunes a ayer en ambos tramos
+  const hasta = parcial ? T.addDays(now.date, -1) : now.date;
+  const desde = lunesDe(now.date);
+  const actual = await cumplimientoRango(desde, hasta, sedes, settings, users);
+  const previo = await cumplimientoRango(T.addDays(desde, -7), T.addDays(hasta, -7), sedes, settings, users);
+  const cumplimiento = { desde, hasta, parcial, hoy: actual && actual.cumplimiento, ref: previo && previo.cumplimiento,
+    esperados: actual && actual.esperados, hechos: actual && actual.hechos, sin_dato: !actual || !actual.esperados || !previo || !previo.esperados };
+  const pl = [];
+  const { rows: [ls] } = await q(`SELECT count(*)::int AS n FROM sedes s WHERE s.liquidacion_activa AND s.active${sedeSql('s.id', sedes, pl)}`, pl);
+  return { paquetes, efectivo, cumplimiento, hay_liquidacion: ls.n > 0 };
+}
+
+/** Semanas (lunes) cuando el periodo es largo; el resto de días tal cual. */
+function serieAgrupada(dias) {
+  if (dias.length <= SEMANAS_DESDE) return dias;
+  const porSemana = new Map();
+  for (const d of dias) {
+    const k = lunesDe(d.fecha);
+    if (!porSemana.has(k)) porSemana.set(k, { fecha: k, hasta: d.fecha, semana: true, laboral: false, esperados: 0, hechos: 0, tardios: 0, no_aptos: 0 });
+    const w = porSemana.get(k);
+    w.hasta = d.fecha; w.laboral = w.laboral || d.laboral;
+    for (const f of ['esperados', 'hechos', 'tardios', 'no_aptos']) w[f] += d[f];
+  }
+  return [...porSemana.values()];
+}
+
 async function dashboard(fromIn, toIn, sedes) {
   const settings = await getSettings();
   const { from, to } = clampRange(fromIn, toIn);
@@ -98,6 +186,8 @@ async function dashboard(fromIn, toIn, sedes) {
     vencidos: pendientes.filter(p => p.vencido).length,
   };
 
+  hoy.acciones = await accionesHoy(sedes, now);
+
   // --- Periodo ---
   const daily = new Map();
   const rank = new Map(users.map(u => [u.id, { id: u.id, nombre: u.full_name, placa: u.placa, sede: u.sede, esperados: 0, hechos: 0, faltantes: 0, tardios: 0, no_aptos: 0, observaciones: 0 }]));
@@ -107,6 +197,11 @@ async function dashboard(fromIn, toIn, sedes) {
     return bySede.get(u.sede_id);
   };
   for (const u of users) sedeRow(u).mensajeros++;
+  // Un registro por día del rango (también los no laborales), para que la tendencia los distinga
+  const diaFin = to < now.date ? to : now.date;
+  if (from <= diaFin) for (const d of T.eachDay(from, diaFin)) {
+    daily.set(d, { fecha: d, laboral: T.isWorkday(d, settings), festivo: T.holidayName(d), esperados: 0, hechos: 0, tardios: 0, no_aptos: 0 });
+  }
   let esperados = 0, hechos = 0, aTiempo = 0;
   forEachExpected(users, from, to, settings, (u, d, estado) => {
     if (estado === 'pendiente' && !byKey.has(`${u.id}|${d}`)) return; // aún tiene tiempo
@@ -123,6 +218,7 @@ async function dashboard(fromIn, toIn, sedes) {
   const resultados = { 'Apto': 0, 'Apto con Observaciones': 0, 'No Apto': 0 };
   const fallas = new Map();
   for (const i of insp) {
+    const dd = daily.get(i.fecha); if (dd && i.resultado === 'No Apto') dd.no_aptos++;
     resultados[i.resultado] = (resultados[i.resultado] || 0) + 1;
     const r = rank.get(i.user_id);
     if (r) { if (i.resultado === 'No Apto') r.no_aptos++; if (i.resultado === 'Apto con Observaciones') r.observaciones++; }
@@ -152,6 +248,7 @@ async function dashboard(fromIn, toIn, sedes) {
 
   return {
     rango: { from, to },
+    comparativos: await comparativos(users, sedes, settings, now),
     hoy,
     kpis: {
       esperados, hechos, faltantes: esperados - hechos,
@@ -166,7 +263,7 @@ async function dashboard(fromIn, toIn, sedes) {
     resultados,
     hallazgos: h,
     documentos: docs,
-    serie: [...daily.values()].sort((a, b) => a.fecha.localeCompare(b.fecha)),
+    serie: serieAgrupada([...daily.values()].sort((a, b) => a.fecha.localeCompare(b.fecha))),
     top_fallas: [...fallas.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8)
       .map(([k, n]) => ({ key: k, label: labelOf(k), n, critico: !!(CHECKS.find(c => c.key === k) || {}).critical })),
     ranking: [...rank.values()]

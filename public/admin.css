@@ -520,7 +520,6 @@ select.cin{text-align:left;cursor:pointer}
   .ltools input[type=search]{width:100%}
   .drawer{width:100vw;border-left:0}
   .lkpis{grid-template-columns:repeat(2,1fr)}
-  .modsw button span{display:none}
   .adm .top h1 small{display:none}
   .dwb{padding:var(--s3)}
   .dwh{padding:var(--s4) 52px var(--s2) var(--s3)}
@@ -610,4 +609,49 @@ label.f.inl select{width:auto;min-height:40px;padding:var(--s1) var(--s2)}
   .adm .top h1 small{white-space:normal}
   .tabs{overflow-x:auto;scrollbar-width:thin}
   .tabs button{flex:none}
+}
+
+/* ===== Resumen: tres bloques (qué hacer hoy, cómo va la operación, tendencia) ===== */
+.hoy{padding:var(--s3) 0 var(--s4);border-bottom:var(--bw) solid var(--line)}
+.hoy .sec-t{margin-top:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s1) var(--s3)}
+.acc-bar{display:flex;flex-wrap:wrap;gap:var(--s2);margin:var(--s2) 0}
+.acc-btn{min-height:44px;padding:var(--s2) var(--s3);background:var(--surface);color:var(--ink);border:var(--bw) solid var(--line-strong);border-left-width:4px;border-radius:var(--r-field);font:inherit;font-size:var(--fs-2);cursor:pointer;text-align:left}
+.acc-btn b{font-variant-numeric:tabular-nums;margin-right:var(--s1)}
+.acc-btn.tone-bad{border-left-color:var(--bad)}
+.acc-btn.tone-warn{border-left-color:var(--warn)}
+.acc-btn[aria-expanded="true"]{background:var(--sel)}
+.acc-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.acc-lista{margin:var(--s1) 0 var(--s3);padding:var(--s1) var(--s3);border:var(--bw) solid var(--line);border-radius:var(--r-field);background:var(--surface)}
+.acc-ul{list-style:none;margin:0;padding:0}
+.acc-ul li{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:var(--s2);padding:var(--s2) 0;border-bottom:var(--bw) solid var(--line)}
+.acc-ul li:last-child{border-bottom:0}
+.acc-acts{display:flex;flex-wrap:wrap;gap:var(--s1)}
+.acc-ok{display:inline-flex;align-items:center;gap:var(--s2);margin:var(--s2) 0;font-size:var(--fs-3);color:var(--ink)}
+.op{padding:var(--s3) 0 var(--s4)}
+.op .sec-t{margin-top:0}
+.fig3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+.fig{padding:var(--s2) var(--s4);border-left:var(--bw) solid var(--line)}
+.fig:first-child{border-left:0;padding-left:0}
+.fig-l{font-size:var(--fs-1);color:var(--muted)}
+.fig-v{font-size:var(--fs-6);font-weight:700;font-variant-numeric:tabular-nums;line-height:1.15;margin:var(--s1) 0;color:var(--ink)}
+.fig-v.ok{color:var(--ok)}
+.fig-v.warn{color:var(--warn)}
+.fig-v.bad{color:var(--bad)}
+.fig-s{color:var(--muted);line-height:1.4}
+.tend-card{padding-bottom:var(--s4)}
+.tend-head{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:var(--s2) var(--s3)}
+.tend-head .sec-t{margin:0 0 var(--s1)}
+.tend-card .bar{margin-bottom:var(--s3)}
+.ind{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;margin:var(--s2) 0 0}
+.ind-i{padding:var(--s2) var(--s3);border-top:var(--bw) solid var(--line)}
+.ind-i dt{font-size:var(--fs-1);color:var(--muted)}
+.ind-i dd{margin:var(--s1) 0 0;font-size:var(--fs-3);font-weight:700;font-variant-numeric:tabular-nums}
+.ind-i.ok dd{color:var(--ok)}
+.ind-i.warn dd{color:var(--warn)}
+.ind-i.bad dd{color:var(--bad)}
+@media (max-width:860px){
+  .fig3{grid-template-columns:1fr}
+  .fig{border-left:0;padding:var(--s3) 0;border-top:var(--bw) solid var(--line)}
+  .fig:first-child{border-top:0}
+  .ind{grid-template-columns:repeat(2,minmax(0,1fr))}
 }

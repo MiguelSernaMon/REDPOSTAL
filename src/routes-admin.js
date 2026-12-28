@@ -586,6 +586,15 @@ r.get('/inspecciones/:id', async (req, res) => {
   res.json({ ...rows[0], hallazgos, empresa: (await getSettings()).empresa });
 });
 
+r.post('/inspecciones/:id/revisar', async (req, res) => {
+  const iid = id(req.params.id);
+  const { rows: [x] } = await q(`SELECT sede_id FROM inspections WHERE id=$1`, [iid]);
+  if (!x || !canSede(req, x.sede_id)) return res.status(404).json({ error: 'No encontrada' });
+  await q(`UPDATE inspections SET revisada_por=$2, revisada_at=now() WHERE id=$1`, [iid, req.user.id]);
+  audit(req.user.id, 'inspeccion_revisada', { id: iid });
+  res.json({ ok: true });
+});
+
 r.delete('/inspecciones/:id', async (req, res) => {
   const iid = id(req.params.id);
   const { rows: [x] } = await q(`SELECT sede_id FROM inspections WHERE id=$1`, [iid]);

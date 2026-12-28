@@ -150,6 +150,7 @@
 
   async function hoja() {
     const main = A.main(), hoy = A.meta().hoy.date;
+    try { const ir = sessionStorage.getItem('liq_ir'); if (ir) { S.fecha = ir; sessionStorage.removeItem('liq_ir'); } } catch (e) { }
     S.fecha = S.fecha || hoy;
     main.innerHTML = sedeBar() + '<p class="muted">Cargando la hoja…</p>';
     bindSedeBar();
