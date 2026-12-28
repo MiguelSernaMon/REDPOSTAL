@@ -172,3 +172,11 @@ src/routes-liq-*.js      API de liquidación (mensajero y administrador)
 test/                    pruebas del motor contra jornadas reales
 public/                  login, formulario móvil (m.*, liq-m.js) y panel (admin.*, liq-admin.js)
 ```
+
+## Rediseño visual (rama `rediseno-visual`)
+
+- Logos: `public/logo-horizontal.png` en el ingreso y `public/logo-rpp.png` en las cabeceras; en noche se invierten.
+- Impresos: una página por documento en carta, fondo blanco, encabezado repetido en cada página (`public/print.css`).
+- Celular: botones de 48 px o más, Cumple / No cumple / No aplica con texto, ícono y color (`public/m.js`, `public/liq-m.js`).
+- Pruebas: `npm test` (motor de liquidación) y `npm run contrast` (contraste en claro y noche).
+- Detalles de diseño en `DESIGN.md`.
