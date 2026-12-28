@@ -1,0 +1,34 @@
+/* Tendencia de diligenciamiento (pantalla e impreso). Colores solo desde variables. */
+.tend{margin:0;min-width:0}
+.tend-area{display:grid;grid-template-columns:34px minmax(0,1fr);gap:var(--s2)}
+.tend .ejey{position:relative;height:var(--tend-h,180px);font-size:var(--fs-1);color:var(--muted);font-variant-numeric:tabular-nums}
+.tend .ejey span{position:absolute;right:0;transform:translateY(50%);line-height:1}
+.tend .plot{position:relative;height:var(--tend-h,180px);border-bottom:var(--bw) solid var(--line-strong)}
+.tend .gl{position:absolute;left:0;right:0;border-top:var(--bw) dashed var(--line)}
+.tend .cols{position:absolute;inset:0;display:flex;align-items:flex-end;gap:var(--s1)}
+.tend .dia{position:relative;flex:1 1 0;min-width:0;height:100%}
+.tend .dia-b{all:unset;box-sizing:border-box;width:100%;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;cursor:pointer}
+.tend .dia-b:focus-visible{outline:var(--bw-focus,2px) solid var(--accent);outline-offset:2px;border-radius:var(--r-field)}
+.tend .barras{display:flex;align-items:flex-end;justify-content:center;gap:2px;width:100%;height:100%}
+.tend .bar-d{width:62%;max-width:28px;display:flex;flex-direction:column-reverse;min-height:0}
+.tend .s-ok{background:var(--ok)}
+.tend .s-late{background:var(--warn);background-image:repeating-linear-gradient(45deg,transparent 0 3px,var(--surface) 3px 5px)}
+.tend .bar-n{width:5px;background:var(--bad);min-height:0}
+.tend .nl .nl-b,.tend .nl-b{background:repeating-linear-gradient(135deg,var(--line) 0 1px,transparent 1px 9px);height:100%}
+.tend .xl{font-size:var(--fs-1);color:var(--muted);margin-top:var(--s1);line-height:1;white-space:nowrap}
+.tend .tip{display:none;position:absolute;bottom:100%;left:50%;transform:translateX(-50%);z-index:2;width:max-content;max-width:240px;padding:var(--s1) var(--s2);background:var(--surface);color:var(--ink);border:var(--bw) solid var(--line-strong);border-radius:var(--r-field);box-shadow:var(--shadow-float);font-size:var(--fs-1);line-height:1.3;pointer-events:none;white-space:normal}
+.tend .dia:hover .tip,.tend .dia:focus-within .tip{display:block}
+.tend-leyenda{display:flex;flex-wrap:wrap;gap:var(--s1) var(--s3);font-size:var(--fs-1);color:var(--muted);margin-top:var(--s2)}
+.tend-leyenda span{display:inline-flex;align-items:center;gap:var(--s1)}
+.tend-leyenda i{display:inline-block;width:12px;height:12px;border-radius:2px;border:var(--bw) solid var(--line-strong)}
+.tend-leyenda .k-ok{background:var(--ok)}
+.tend-leyenda .k-late{background:var(--warn);background-image:repeating-linear-gradient(45deg,transparent 0 3px,var(--surface) 3px 5px)}
+.tend-leyenda .k-bad{background:var(--bad);width:5px}
+.tend-leyenda .k-nl{background:repeating-linear-gradient(135deg,var(--line) 0 2px,transparent 2px 7px)}
+.tend-tabla{margin-top:var(--s3);font-size:var(--fs-1)}
+.tend-tabla summary{cursor:pointer;color:var(--accent);min-height:var(--s6,32px);display:inline-flex;align-items:center}
+.tend .tt{width:100%;border-collapse:collapse;margin-top:var(--s2)}
+.tend .tt th,.tend .tt td{padding:var(--s1) var(--s2);border-bottom:var(--bw) solid var(--line);text-align:left}
+.tend .tt .n{text-align:right;font-variant-numeric:tabular-nums}
+.tend .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+@media (max-width:700px){.tend .xl{font-size:var(--fs-1)}}

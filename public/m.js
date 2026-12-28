@@ -3,6 +3,7 @@
   var $ = function (id) { return document.getElementById(id); };
   var ME = null, CHECKS = [], DRAFT_KEY = '', sending = false;
   var TIPOS = ['No Aplica', 'Menor', 'Crítico'];
+  function ic(n, cls) { return window.RP_ICONS ? window.RP_ICONS.svg(n, cls) : ''; }
 
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
   function toast(msg, ms) {
@@ -29,8 +30,9 @@
   // ---------- Carga inicial ----------
   api('GET', '/api/me').then(function (j) {
     ME = j; CHECKS = j.checks;
+    if (window.RP_UI) RP_UI.setUser(j.user.username);
     $('hdr').firstChild.nodeValue = j.user.nombre;
-    $('sub').textContent = (j.user.sede ? j.user.sede + ' · ' : '') + fmtFecha(j.hoy.fecha) + ' · límite ' + h12(j.hoy.hora_limite);
+    $('sub').textContent = (j.user.sede ? j.user.sede + ', ' : '') + fmtFecha(j.hoy.fecha) + ', límite ' + h12(j.hoy.hora_limite);
     DRAFT_KEY = 'insp_' + j.user.id + '_' + j.hoy.fecha;
     if (j.hoy.inspeccion) showDone(j.hoy.inspeccion, true);
     else { renderStatus(); renderForm(); }
@@ -42,9 +44,9 @@
 
   function renderStatus() {
     var h = ME.hoy, html = '';
-    if (!h.laboral) html = '<div class="banner b-info">Hoy ' + (h.festivo ? 'es festivo (' + esc(h.festivo) + ')' : 'no es día laboral') + '. Si vas a operar, igual diligencia la inspección.</div>';
-    else if (h.hora > h.hora_limite) html = '<div class="banner b-warn">⏰ Ya pasó la hora límite (' + h12(h.hora_limite) + '). Envíala ya: quedará registrada como tardía.</div>';
-    else html = '<div class="banner b-info">Revisa tu moto antes de salir y envía antes de las <b>' + h12(h.hora_limite) + '</b>.</div>';
+    if (!h.laboral) html = '<div class="banner b-info">' + ic('info') + '<span>Hoy ' + (h.festivo ? 'es festivo (' + esc(h.festivo) + ')' : 'no es día laboral') + '. Si vas a operar, igual diligencia la inspección.</span></div>';
+    else if (h.hora > h.hora_limite) html = '<div class="banner b-warn">' + ic('clock') + '<span>Ya pasó la hora límite (' + h12(h.hora_limite) + '). Envíala ya: quedará registrada como tardía.</span></div>';
+    else html = '<div class="banner b-info">' + ic('info') + '<span>Revisa tu moto antes de salir y envía antes de las <b>' + h12(h.hora_limite) + '</b>.</span></div>';
     $('status').innerHTML = html;
   }
 
@@ -64,33 +66,33 @@
           : m.principal && motos.length > 1 ? '<span class="mtag">Principal</span>' : '';
         return '<input type="radio" name="moto" id="mo_' + m.id + '" value="' + m.id + '">' +
           '<label class="mcard" for="mo_' + m.id + '">' +
-          (m.foto_id ? '<img class="mimg" src="/api/fotos/' + m.foto_id + '?t=1" alt="" loading="lazy">' : '<span class="mimg ph">🏍️</span>') +
+          (m.foto_id ? '<img class="mimg" src="/api/fotos/' + m.foto_id + '?t=1" alt="" loading="lazy">' : '<span class="mimg ph">' + ic('motorbike', 'ic-lg') + '</span>') +
           '<span class="minfo"><span class="plate-s">' + esc(m.placa) + '</span><span class="mname">' + esc([m.marca, m.modelo].filter(Boolean).join(' ') || 'Moto') + '</span>' + tag + '</span>' +
-          '<span class="mchk">✓</span></label>';
+          '<span class="mchk">' + ic('check', 'ic-sm') + '</span></label>';
       }).join('') +
-      '<input type="radio" name="moto" id="mo_otra" value="otra"><label class="mcard otra" for="mo_otra"><span class="mimg ph">➕</span>' +
-      '<span class="minfo"><b>Otra moto</b><span class="mname">Alquilada o prestada</span></span><span class="mchk">✓</span></label>' +
+      '<input type="radio" name="moto" id="mo_otra" value="otra"><label class="mcard otra" for="mo_otra"><span class="mimg ph">' + ic('plus', 'ic-lg') + '</span>' +
+      '<span class="minfo"><b>Otra moto</b><span class="mname">Alquilada o prestada</span></span><span class="mchk">' + ic('check', 'ic-sm') + '</span></label>' +
       '</div>' +
-      '<div id="otraBox" class="hidden" style="margin-top:10px">' +
+      '<div id="otraBox" class="hidden" style="margin-top:var(--s3)">' +
       '<label class="f"><span>Placa *</span><input type="text" name="o_placa" autocapitalize="characters" maxlength="8" placeholder="ABC12D"></label>' +
       '<div class="row2"><label class="f"><span>Marca</span><input type="text" name="o_marca" maxlength="40"></label>' +
       '<label class="f"><span>Modelo</span><input type="text" name="o_modelo" maxlength="40" inputmode="numeric"></label></div>' +
-      '<div class="seg" style="grid-template-columns:1fr 1fr;margin-bottom:10px">' +
+      '<div class="seg" style="grid-template-columns:1fr 1fr;margin-bottom:var(--s3)">' +
       '<input type="radio" name="o_tipo" id="ot_a" value="alquilada" checked><label class="m" for="ot_a">Alquilada</label>' +
       '<input type="radio" name="o_tipo" id="ot_p" value="prestada"><label class="a" for="ot_p">Prestada</label></div>' +
       '<label class="f"><span>¿De quién es? (opcional)</span><input type="text" name="o_prop" maxlength="120" placeholder="Nombre del dueño o empresa"></label>' +
-      '</div>' + (u.area ? '<div class="muted small" style="margin-top:8px">Área / Proceso: ' + esc(u.area) + '</div>' : '') + '</section>';
+      '</div>' + (u.area ? '<div class="muted small" style="margin-top:var(--s2)">Área / Proceso: ' + esc(u.area) + '</div>' : '') + '</section>';
 
     for (i = 0; i < groups.length; i++) {
       var items = gmap[groups[i]];
       html += '<section class="card" data-g="' + i + '"><h2><span class="n">' + (i + 2) + '</span>' + esc(groups[i]) +
-        '<button type="button" class="act" data-all="' + i + '">✓ Todo cumple</button></h2>';
+        '<button type="button" class="act" data-all="' + i + '">Todo cumple</button></h2>';
       for (var k = 0; k < items.length; k++) {
         var c = items[k], n = 'c_' + c.key;
         html += '<div class="chk" id="row_' + c.key + '"><div class="lb">' + esc(c.label) + (c.critical ? ' <span class="crit">CRÍTICO</span>' : '') + '</div>' +
           '<div class="seg">' +
-          '<input type="radio" name="' + n + '" id="' + n + '_c" value="Cumple"><label class="c" for="' + n + '_c">✓ Cumple</label>' +
-          '<input type="radio" name="' + n + '" id="' + n + '_x" value="No Cumple"><label class="x" for="' + n + '_x">✗ No cumple</label>' +
+          '<input type="radio" name="' + n + '" id="' + n + '_c" value="Cumple"><label class="c" for="' + n + '_c">Cumple</label>' +
+          '<input type="radio" name="' + n + '" id="' + n + '_x" value="No Cumple"><label class="x" for="' + n + '_x">No cumple</label>' +
           '<input type="radio" name="' + n + '" id="' + n + '_a" value="No Aplica"><label class="a" for="' + n + '_a">N/A</label>' +
           '</div></div>';
       }
@@ -106,9 +108,9 @@
       '</section>';
     nx++;
     html += '<section class="card" id="hallSec"><h2><span class="n">' + nx + '</span>Hallazgos</h2>' +
-      '<div id="fallas" class="muted small" style="margin-bottom:8px">Sin hallazgos por ahora.</div>' +
-      '<div id="tipoBox" class="hidden"><div class="small muted" style="margin-bottom:4px">Tipo de hallazgo</div>' +
-      '<div class="seg" style="grid-template-columns:1fr 1fr;margin-bottom:10px">' +
+      '<div id="fallas" class="muted small" style="margin-bottom:var(--s2)">Sin hallazgos por ahora.</div>' +
+      '<div id="tipoBox" class="hidden"><div class="small muted" style="margin-bottom:var(--s1)">Tipo de hallazgo</div>' +
+      '<div class="seg" style="grid-template-columns:1fr 1fr;margin-bottom:var(--s3)">' +
       '<input type="radio" name="tipo" id="t_m" value="Menor"><label class="m" for="t_m">Menor</label>' +
       '<input type="radio" name="tipo" id="t_c" value="Crítico"><label class="x" for="t_c">Crítico</label></div></div>' +
       '<label class="f"><span>Describe el hallazgo (opcional)</span><textarea name="hallazgo" maxlength="1000" placeholder="Ej: llanta trasera con desgaste"></textarea></label>' +
@@ -211,7 +213,7 @@
 
   // ---------- Fotos: se comprimen en el celular (máx. 1024 px) y se suben al tomarlas ----------
   var PH = { moto: null, selfie: null, dano: [] }, SHOW_DANO = false;
-  var PH_TXT = { moto: ['📷', 'Foto de la moto', 'Que se vea la placa'], selfie: ['🤳', 'Tu foto', 'Una foto de tu cara'] };
+  var PH_TXT = { moto: ['camera', 'Foto de la moto', 'Que se vea la placa'], selfie: ['user', 'Tu foto', 'Una foto de tu cara'] };
   function phId(x) { return x && x.id ? x.id : null; }
   function phDraft(x) { return x ? (x.id ? { id: x.id } : x.data ? { data: x.data } : null) : null; }
   function phLoad(x, tipo) { return x && (x.id || x.data) ? { id: x.id || null, data: x.data || null, tipo: tipo } : null; }
@@ -263,8 +265,8 @@
   }
   function slotHtml(kind, x, req) {
     var t = PH_TXT[kind];
-    if (!x) return '<label for="in_' + kind + '" class="phbtn"><span class="phi">' + t[0] + '</span><b>' + t[1] + (req ? ' *' : '') + '</b><span class="small muted">' + t[2] + '</span></label>';
-    var st = x.id ? '<span class="phst ok">✓ Guardada</span>' : x.err ? '<span class="phst bad">Sin señal · se sube al enviar</span>' : '<span class="phst">Subiendo…</span>';
+    if (!x) return '<label for="in_' + kind + '" class="phbtn"><span class="phi">' + ic(t[0], 'ic-lg') + '</span><b>' + t[1] + (req ? ' *' : '') + '</b><span class="small muted">' + t[2] + '</span></label>';
+    var st = x.id ? '<span class="phst ok">Guardada</span>' : x.err ? '<span class="phst bad">Sin señal, se sube al enviar</span>' : '<span class="phst">Subiendo…</span>';
     return '<label for="in_' + kind + '" class="phimg"><img src="' + phSrc(x) + '" alt=""><span class="phcap">' + t[1] + '</span></label>' + st +
       '<label for="in_' + kind + '" class="phchg">Cambiar</label>';
   }
@@ -274,11 +276,11 @@
     $('ph_selfie').innerHTML = slotHtml('selfie', PH.selfie, ME.fotos.selfie);
     var dz = $('ph_dano');
     dz.classList.toggle('hidden', !SHOW_DANO);
-    dz.innerHTML = '<div class="small" style="margin:12px 0 6px"><b>Fotos de lo que está malo</b> <span class="muted">(opcional, hasta 3)</span></div><div class="phrow">' +
+    dz.innerHTML = '<div class="small" style="margin:var(--s3) 0 var(--s2)"><b>Fotos de lo que está malo</b> <span class="muted">(opcional, hasta 3)</span></div><div class="phrow">' +
       PH.dano.map(function (x, i) {
-        return '<span class="phmini"><img src="' + phSrc(x) + '" alt=""><button type="button" class="phx" data-rm="' + i + '" aria-label="Quitar">✕</button>' +
+        return '<span class="phmini"><img src="' + phSrc(x) + '" alt=""><button type="button" class="phx" data-rm="' + i + '" aria-label="Quitar">' + ic('x') + '</button>' +
           (x.id ? '' : '<i>' + (x.err ? '!' : '…') + '</i>') + '</span>';
-      }).join('') + (PH.dano.length < 3 ? '<label for="in_dano" class="phadd">＋<span>Agregar</span></label>' : '') + '</div>';
+      }).join('') + (PH.dano.length < 3 ? '<label for="in_dano" class="phadd">' + ic('plus') + '<span>Agregar</span></label>' : '') + '</div>';
     var rms = dz.querySelectorAll('[data-rm]');
     for (var i = 0; i < rms.length; i++) rms[i].onclick = function () { PH.dano.splice(Number(this.getAttribute('data-rm')), 1); renderPhotos(); saveDraft(); };
   }
@@ -338,7 +340,7 @@
     var ev = evaluate(d);
     if (ev.resultado === 'No Apto') {
       return uiDialog({
-        tone: 'danger', icon: '⛔', title: 'La moto queda NO APTA',
+        tone: 'danger', icon: 'octagon-alert', title: 'La moto queda NO APTA',
         message: ev.criticas.length ? 'Estas fallas no te permiten salir a ruta:' : 'Marcaste un hallazgo crítico. No debes salir a ruta hasta corregirlo.',
         items: ev.criticas.map(function (c) { return c.label; }),
         cancelText: 'Revisar de nuevo', confirmText: 'Enviar inspección'
@@ -363,23 +365,24 @@
       if (e.status === 409 && e.data && e.data.inspeccion) { clearDrafts(); return showDone(e.data.inspeccion, true); }
       var offline = e.message === 'Failed to fetch' || !navigator.onLine;
       if (!offline) return uiDialog({ tone: 'warn', title: 'No se pudo enviar', message: e.message, cancelText: null, confirmText: 'Entendido' });
-      uiDialog({ tone: 'warn', icon: '📶', title: 'Sin señal', message: 'Tu inspección quedó guardada en el teléfono. Se enviará sola cuando vuelva la conexión, o toca Enviar de nuevo.', cancelText: null, confirmText: 'Entendido' });
+      uiDialog({ tone: 'warn', icon: 'info', title: 'Sin señal', message: 'Tu inspección quedó guardada en el teléfono. Se enviará sola cuando vuelva la conexión, o toca Enviar de nuevo.', cancelText: null, confirmText: 'Entendido' });
       window.addEventListener('online', function once() { window.removeEventListener('online', once); if (!sending) { toast('Conexión recuperada. Enviando…'); send(d); } });
     }).then(function () { sending = false; $('send').disabled = false; $('send').textContent = 'Enviar'; });
   }
 
   function showDone(insp, ya, fallas) {
     $('form').classList.add('hidden'); $('foot').classList.add('hidden'); $('status').innerHTML = '';
-    var res = insp.resultado, ico = res === 'Apto' ? '✅' : res === 'No Apto' ? '⛔' : '⚠️';
+    var res = insp.resultado, ico = res === 'Apto' ? 'circle-check' : res === 'No Apto' ? 'octagon-alert' : 'info';
     var msg = res === 'Apto' ? '¡Buen viaje! Maneja con precaución.'
       : res === 'No Apto' ? '<b>No salgas a ruta.</b> Informa de inmediato a tu responsable para corregir la moto.'
       : 'Puedes operar, pero programa la corrección de los hallazgos.';
-    $('done').innerHTML = '<div class="ico">' + ico + '</div><h2>' + (ya ? 'Inspección de hoy registrada' : 'Inspección enviada') + '</h2>' +
-      '<p><span class="pill ' + pillFor(res) + '" style="font-size:1rem;padding:6px 14px">' + esc(res.toUpperCase()) + '</span></p>' +
+    $('done').classList.remove('ok', 'warn', 'bad'); $('done').classList.add(res === 'Apto' ? 'ok' : res === 'No Apto' ? 'bad' : 'warn');
+    $('done').innerHTML = '<div class="ico">' + ic(ico, 'ic-lg') + '</div><h2>' + (ya ? 'Inspección de hoy registrada' : 'Inspección enviada') + '</h2>' +
+      '<p><span class="pill ' + pillFor(res) + '" style="font-size:var(--fs-3);padding:var(--s2) var(--s3)">' + esc(res.toUpperCase()) + '</span></p>' +
       '<p>' + msg + '</p>' +
       (fallas && fallas.length ? '<p class="small" style="color:var(--bad)">No cumple: ' + esc(fallas.join(', ')) + '</p>' : '') +
-      '<p class="muted small">Registrada a las ' + h12(insp.hora_local) + (insp.tarde ? ' · <b style="color:var(--warn)">fuera de la hora límite</b>' : ' · a tiempo') + '</p>' +
-      (ME && ME.liquidacion && ME.liquidacion.activa ? '<p style="margin-top:16px"><button type="button" class="btn sec" id="goLiq">💰 Al final del día: hacer mi liquidación</button></p>' : '');
+      '<p class="muted small">Registrada a las ' + h12(insp.hora_local) + (insp.tarde ? ', <b style="color:var(--warn)">fuera de la hora límite</b>' : ', a tiempo') + '</p>' +
+      (ME && ME.liquidacion && ME.liquidacion.activa ? '<p style="margin-top:var(--s4)"><button type="button" class="btn sec" id="goLiq">Al final del día: hacer mi liquidación</button></p>' : '');
     $('done').classList.remove('hidden');
     if ($('goLiq')) $('goLiq').addEventListener('click', function () { showTab('liq'); });
     window.scrollTo(0, 0);
@@ -434,7 +437,7 @@
     h.innerHTML = '<p class="muted small">Cargando…</p>'; h.classList.remove('hidden');
     api('GET', '/api/mis-inspecciones').then(function (rows) {
       h.innerHTML = rows.length ? '<ul class="list">' + rows.map(function (r) {
-        return '<li><span>' + fmtFecha(r.fecha) + ' <span class="muted small">' + h12(r.hora_local) + (r.tarde ? ' · tarde' : '') + '</span></span><span class="pill ' + pillFor(r.resultado) + '">' + esc(r.resultado) + '</span></li>';
+        return '<li><span>' + fmtFecha(r.fecha) + ' <span class="muted small">' + h12(r.hora_local) + (r.tarde ? ', tarde' : '') + '</span></span><span class="pill ' + pillFor(r.resultado) + '">' + esc(r.resultado) + '</span></li>';
       }).join('') + '</ul>' : '<p class="muted small">Aún no tienes inspecciones.</p>';
     });
   });

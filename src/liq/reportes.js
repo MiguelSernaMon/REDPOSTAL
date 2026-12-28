@@ -6,8 +6,8 @@ const S = require('./service');
 const { ESQUEMAS } = require('./engine');
 
 const NOVEDADES = {
-  NO_LABORO: ['No laboró', '🛌'], DESCANSO: ['Descanso', '🏖'], INCAPACIDAD: ['Incapacidad', '🤒'], PERMISO: ['Permiso', '📝'],
-  VACACIONES: ['Vacaciones', '🌴'], CALAMIDAD: ['Calamidad', '⚠️'], OTRO: ['Otro', '💬'],
+  NO_LABORO: ['No laboró'], DESCANSO: ['Descanso'], INCAPACIDAD: ['Incapacidad'], PERMISO: ['Permiso'],
+  VACACIONES: ['Vacaciones'], CALAMIDAD: ['Calamidad'], OTRO: ['Otro'],
 };
 const n = v => Number(v) || 0;
 

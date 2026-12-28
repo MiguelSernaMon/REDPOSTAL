@@ -8,6 +8,7 @@
   var saving = null, dirty = false, saveTimer = null;
   var ESTADO = { EN_DILIGENCIAMIENTO: 'Sin enviar', ENVIADA: 'Enviada', OBSERVADA: 'Devuelta para corregir', APROBADA: 'Aprobada', ANULADA: 'Anulada' };
 
+  function ic(n, cls) { return window.RP_ICONS ? window.RP_ICONS.svg(n, cls) : ''; }
   function pesos(n) { n = Math.round(n || 0); var s = String(Math.abs(n)).replace(/\B(?=(\d{3})+(?!\d))/g, '.'); return (n < 0 ? '-$' : '$') + s; }
   function num(v) { var n = parseInt(String(v == null ? '' : v).replace(/\D/g, ''), 10); return isNaN(n) ? 0 : n; }
   function editable() { return L && (L.estado === 'EN_DILIGENCIAMIENTO' || L.estado === 'OBSERVADA'); }
@@ -81,20 +82,20 @@
     // Varias líneas el mismo día (las crea el liquidador)
     if (LINEAS.length > 1) {
       h += '<div class="lqchips">' + LINEAS.map(function (x) {
-        return '<button type="button" class="lqchip' + (x.id === L.id ? ' on' : '') + '" data-linea="' + x.id + '">Línea ' + x.linea + ' · ' + esc(x.esquema) + '</button>';
+        return '<button type="button" class="lqchip' + (x.id === L.id ? ' on' : '') + '" data-linea="' + x.id + '">Línea ' + x.linea + ', ' + esc(x.esquema) + '</button>';
       }).join('') + '</div>';
     }
     h += estadoBanner();
     // Cabecera: tipo de jornada y zona
     h += '<div class="card lqhead"><div class="lqh1">' +
       '<div><div class="muted small">' + esc(A.fmtFecha(D.fecha)) + '</div><b>' + esc(L.esquema_txt) + '</b>' +
-      (L.lleva_zona ? (L.zona_nombre ? ' · ' + esc(L.zona_nombre) : '') : '') + '</div>' +
+      (L.lleva_zona ? (L.zona_nombre ? ', ' + esc(L.zona_nombre) : '') : '') + '</div>' +
       '<span class="pill ' + pillEstado() + '">' + esc(ESTADO[L.estado]) + '</span></div>' +
-      (L.lleva_zona && L.zona_id ? '<p class="small muted" style="margin:6px 0 0">Mínimo del día: <b>' + L.paqueteo_minimo + ' paquetes</b>. Desde el paquete ' + (L.paqueteo_minimo + 1) + ' te pagamos extra.</p>' : '') +
-      (L.lleva_zona && !L.zona_id ? (L.zona_mensajero ? zonaPicker() : '<p class="small" style="color:var(--warn);margin:8px 0 0">El liquidador te asignará la zona. Puedes ir llenando lo demás.</p>') : '') + '</div>';
+      (L.lleva_zona && L.zona_id ? '<p class="small muted" style="margin:var(--s2) 0 0">Mínimo del día: <b>' + L.paqueteo_minimo + ' paquetes</b>. Desde el paquete ' + (L.paqueteo_minimo + 1) + ' te pagamos extra.</p>' : '') +
+      (L.lleva_zona && !L.zona_id ? (L.zona_mensajero ? zonaPicker() : '<p class="small" style="color:var(--warn);margin:var(--s2) 0 0">El liquidador te asignará la zona. Puedes ir llenando lo demás.</p>') : '') + '</div>';
 
     if (L.esquema === 'NO_LABORO') {
-      h += '<div class="card done"><div class="ico">🛌</div><h2>Hoy estás marcado como “no laboró”</h2><p class="muted">No tienes que registrar nada. Si sí trabajaste, avísale al liquidador.</p></div>';
+      h += '<div class="card done ok"><h2>Hoy estás marcado como “no laboró”</h2><p class="muted">No tienes que registrar nada. Si sí trabajaste, avísale al liquidador.</p></div>';
       root.innerHTML = h; bindCommon(); return;
     }
     if (L.lleva_zona && !L.zona_id && L.zona_mensajero) { root.innerHTML = h; bindCommon(); return; }
@@ -105,7 +106,7 @@
     var verOps = L.operadores.filter(function (o) { return cp(o, 'veredas'); });
     var n = 1;
     // 1. Paquetes
-    h += '<div class="card"><h2><span class="n">' + (n++) + '</span> 📦 Paquetes de la planilla</h2>' +
+    h += '<div class="card"><h2><span class="n">' + (n++) + '</span> Paquetes de la planilla</h2>' +
       L.operadores.map(function (o) {
         var g = o.planilla.total - (cp(o, 'dobles') ? o.planilla.dobles : 0) - (cp(o, 'dejados') ? o.planilla.dejados : 0);
         var mini = [['devoluciones', 'Devueltos'], ['dobles', 'Dobles'], ['dejados', 'En oficina']].filter(function (x) { return cp(o, x[0]); });
@@ -118,8 +119,8 @@
       }).join('') + '</div>';
     // 2. Dinero
     if (recOps.length) {
-      h += '<div class="card"><h2><span class="n">' + (n++) + '</span> 💵 Dinero que cobraste</h2>' +
-        (trOps.length ? '<p class="small muted" style="margin:-4px 0 10px">Escribe <b>todo</b> lo que cobraste, también lo que te pagaron por transferencia.</p>' : '') +
+      h += '<div class="card"><h2><span class="n">' + (n++) + '</span> Dinero que cobraste</h2>' +
+        (trOps.length ? '<p class="small muted" style="margin:calc(-1 * var(--s1)) 0 var(--s3)">Escribe <b>todo</b> lo que cobraste, también lo que te pagaron por transferencia.</p>' : '') +
         recOps.map(function (o) {
           return '<div class="lqop"><div class="lqopn">' + esc(o.nombre) + '</div><div class="row2"' + (cp(o, 'domicilios') && cp(o, 'cuotas') ? '' : ' style="grid-template-columns:1fr"') + '>' +
             (cp(o, 'domicilios') ? '<label class="f"><span>Cobrado en domicilios</span>' + moneyIn('domicilios', o, o.recaudo.domicilios, ed) + '</label>' : '') +
@@ -130,27 +131,27 @@
       // 3. Transferencias
       var trs = [];
       trOps.forEach(function (o) { o.transferencias.forEach(function (t) { trs.push({ o: o, t: t }); }); });
-      h += '<div class="card"><h2><span class="n">' + (n++) + '</span> 📲 Transferencias recibidas</h2>' +
-        (trs.length ? '<div class="lqlist">' + trs.map(function (x) { return trItem(x.o, x.t, ed, trOps.length > 1); }).join('') + '</div>' : '<p class="muted small" style="margin:0 0 10px">Si nadie te pagó por transferencia, no tienes que hacer nada aquí.</p>') +
-        (ed ? '<button type="button" class="btn sec block" id="lqAddTr">＋ Agregar transferencia</button>' : '') + '</div>';
+      h += '<div class="card"><h2><span class="n">' + (n++) + '</span> Transferencias recibidas</h2>' +
+        (trs.length ? '<div class="lqlist">' + trs.map(function (x) { return trItem(x.o, x.t, ed, trOps.length > 1); }).join('') + '</div>' : '<p class="muted small" style="margin:0 0 var(--s3)">Si nadie te pagó por transferencia, no tienes que hacer nada aquí.</p>') +
+        (ed ? '<button type="button" class="btn sec block" id="lqAddTr">Agregar transferencia</button>' : '') + '</div>';
     }
     // 4. Veredas
     if (verOps.length) {
       var vs = [];
       verOps.forEach(function (o) { o.veredas.forEach(function (v) { vs.push({ o: o, v: v }); }); });
-      h += '<div class="card"><h2><span class="n">' + (n++) + '</span> 🏡 Entregas en vereda</h2>' +
+      h += '<div class="card"><h2><span class="n">' + (n++) + '</span> Entregas en vereda</h2>' +
         (vs.length ? '<div class="lqlist">' + vs.map(function (x) {
-          return '<div class="lqit">' + (x.v.foto_id ? '<img src="/api/fotos/' + x.v.foto_id + '?t=1" alt="">' : '<span class="lqic">🏡</span>') +
-            '<div class="lqtx"><b>' + esc(x.v.municipio) + '</b><span>' + esc([x.v.direccion, x.v.paciente, verOps.length > 1 ? x.o.nombre : ''].filter(Boolean).join(' · ')) + '</span></div>' +
-            (ed ? '<button type="button" class="phx lqdel" data-vdel="' + x.v.id + '" aria-label="Borrar">✕</button>' : '') + '</div>';
-        }).join('') + '</div>' : '<p class="muted small" style="margin:0 0 10px">Cada entrega en vereda te suma ' + pesos(L.tarifas.vereda) + '.</p>') +
-        (ed ? '<button type="button" class="btn sec block" id="lqAddVe">＋ Agregar vereda</button>' : '') + '</div>';
+          return '<div class="lqit">' + (x.v.foto_id ? '<img src="/api/fotos/' + x.v.foto_id + '?t=1" alt="">' : '<span class="lqic">' + ic('map-pin') + '</span>') +
+            '<div class="lqtx"><b>' + esc(x.v.municipio) + '</b><span>' + esc([x.v.direccion, x.v.paciente, verOps.length > 1 ? x.o.nombre : ''].filter(Boolean).join(', ')) + '</span></div>' +
+            (ed ? '<button type="button" class="phx lqdel" data-vdel="' + x.v.id + '" aria-label="Borrar">' + ic('x') + '</button>' : '') + '</div>';
+        }).join('') + '</div>' : '<p class="muted small" style="margin:0 0 var(--s3)">Cada entrega en vereda te suma ' + pesos(L.tarifas.vereda) + '.</p>') +
+        (ed ? '<button type="button" class="btn sec block" id="lqAddVe">Agregar vereda</button>' : '') + '</div>';
     }
     // 5. Otros datos (campos propios de la sede o la zona)
     if ((L.extras || []).length) {
-      h += '<div class="card"><h2><span class="n">' + (n++) + '</span> 📝 Otros datos</h2>' + L.extras.map(function (x) {
+      h += '<div class="card"><h2><span class="n">' + (n++) + '</span> Otros datos</h2>' + L.extras.map(function (x) {
         var lab = '<span>' + esc(x.nombre) + (x.obligatorio ? ' <b style="color:var(--bad)">*</b>' : '') + '</span>';
-        var hint = (x.ayuda ? '<small class="muted">' + esc(x.ayuda) + '</small>' : '') + (x.tipo === 'dinero' && x.efecto !== 'informativo' ? '<small class="' + (x.efecto === 'suma_pago' ? 'xok' : 'xbad') + '">' + (x.efecto === 'suma_pago' ? '➕ Se suma a lo que te pagamos' : '➖ Se descuenta de lo que te pagamos') + '</small>' : '');
+        var hint = (x.ayuda ? '<small class="muted">' + esc(x.ayuda) + '</small>' : '') + (x.tipo === 'dinero' && x.efecto !== 'informativo' ? '<small class="' + (x.efecto === 'suma_pago' ? 'xok' : 'xbad') + '">' + (x.efecto === 'suma_pago' ? 'Se suma a lo que te pagamos' : 'Se descuenta de lo que te pagamos') + '</small>' : '');
         var inp;
         if (x.tipo === 'sino') inp = '<div class="lqyn" data-x="' + x.id + '"><button type="button" data-v="SI" class="' + (x.valor === 'SI' ? 'on' : '') + '"' + (ed ? '' : ' disabled') + '>Sí</button><button type="button" data-v="NO" class="' + (x.valor === 'NO' ? 'on' : '') + '"' + (ed ? '' : ' disabled') + '>No</button></div>';
         else if (x.tipo === 'dinero') inp = '<div class="lqmoney"><i>$</i><input type="text" inputmode="numeric" class="lqx" data-x="' + x.id + '" data-t="dinero" value="' + (x.valor ? pesos(+x.valor).slice(1) : '') + '" placeholder="0"' + (ed ? '' : ' disabled') + '></div>';
@@ -169,13 +170,13 @@
 
   function pillEstado() { return L.estado === 'APROBADA' ? 'p-ok' : L.estado === 'OBSERVADA' ? 'p-bad' : L.estado === 'ENVIADA' ? 'p-warn' : 'p-na'; }
   function estadoBanner() {
-    if (L.estado === 'OBSERVADA') return '<div class="banner b-bad">↩️ <b>El liquidador te la devolvió para corregir:</b><br>' + esc(L.nota || '') + '<br><span class="small">Corrige y vuelve a enviar.</span></div>';
-    if (L.estado === 'ENVIADA') return '<div class="banner b-warn">⏳ Enviada. El liquidador la está revisando.</div>';
-    if (L.estado === 'APROBADA') return '<div class="banner b-ok">✅ Aprobada. ¡Gracias!</div>';
+    if (L.estado === 'OBSERVADA') return '<div class="banner b-bad">' + ic('circle-alert') + '<span><b>El liquidador te la devolvió para corregir:</b><br>' + esc(L.nota || '') + '<br><span class="small">Corrige y vuelve a enviar.</span></span></div>';
+    if (L.estado === 'ENVIADA') return '<div class="banner b-warn">' + ic('clock') + '<span>Enviada. El liquidador la está revisando.</span></div>';
+    if (L.estado === 'APROBADA') return '<div class="banner b-ok">' + ic('circle-check') + '<span>Aprobada. ¡Gracias!</span></div>';
     return '';
   }
   function zonaPicker() {
-    return '<label class="f" style="margin-top:12px"><span><b>¿En qué zona trabajaste hoy?</b></span><select id="lqZona"><option value="">Elige tu zona…</option>' +
+    return '<label class="f" style="margin-top:var(--s3)"><span><b>¿En qué zona trabajaste hoy?</b></span><select id="lqZona"><option value="">Elige tu zona…</option>' +
       ZONAS.map(function (z) { return '<option value="' + z.id + '">' + esc(z.nombre) + ' (mínimo ' + z.paqueteo_minimo + ')</option>'; }).join('') +
       '</select></label><button type="button" class="btn block" id="lqZonaOk">Continuar</button>';
   }
@@ -186,11 +187,11 @@
     return '<div class="lqmoney"><i>$</i><input type="text" inputmode="numeric" class="lqm" data-op="' + o.id + '" data-k="' + k + '" value="' + (v ? pesos(v).slice(1) : '') + '" placeholder="0"' + (ed ? '' : ' disabled') + '></div>';
   }
   function trItem(o, t, ed, showOp) {
-    var st = t.verificacion === 'VERIFICADA' ? '<span class="lqv ok">✔ verificada</span>' : t.verificacion === 'RECHAZADA' ? '<span class="lqv bad">✖ rechazada' + (t.nota ? ': ' + esc(t.nota) : '') + '</span>' : '';
+    var st = t.verificacion === 'VERIFICADA' ? '<span class="lqv ok">Verificada</span>' : t.verificacion === 'RECHAZADA' ? '<span class="lqv bad">Rechazada' + (t.nota ? ': ' + esc(t.nota) : '') + '</span>' : '';
     return '<div class="lqit' + (t.verificacion === 'RECHAZADA' ? ' bad' : '') + '">' +
-      (t.foto_id ? '<img src="/api/fotos/' + t.foto_id + '?t=1" alt="Comprobante">' : '<span class="lqic">📲</span>') +
-      '<div class="lqtx"><b>' + pesos(t.monto) + '</b><span>' + esc(canalTxt(t.canal)) + ' · Ref. ' + esc(t.referencia) + (t.hora ? ' · ' + esc(A.h12(t.hora)) : '') + (showOp ? ' · ' + esc(o.nombre) : '') + '</span>' + st + '</div>' +
-      (ed ? '<button type="button" class="phx lqdel" data-tdel="' + t.id + '" aria-label="Borrar">✕</button>' : '') + '</div>';
+      (t.foto_id ? '<img src="/api/fotos/' + t.foto_id + '?t=1" alt="Comprobante">' : '<span class="lqic">' + ic('banknote') + '</span>') +
+      '<div class="lqtx"><b>' + pesos(t.monto) + '</b><span>' + esc(canalTxt(t.canal)) + ', Ref. ' + esc(t.referencia) + (t.hora ? ', ' + esc(A.h12(t.hora)) : '') + (showOp ? ', ' + esc(o.nombre) : '') + '</span>' + st + '</div>' +
+      (ed ? '<button type="button" class="phx lqdel" data-tdel="' + t.id + '" aria-label="Borrar">' + ic('x') + '</button>' : '') + '</div>';
   }
   function canalTxt(v) { for (var i = 0; i < CANALES.length; i++) if (CANALES[i].valor === v) return CANALES[i].etiqueta; return v; }
   function footHtml() {
@@ -211,12 +212,12 @@
       (L.otros_pagos ? '<tr><td>Otros pagos</td><td>' + pesos(L.otros_pagos) + '</td></tr>' : '') +
       '<tr class="t"><td>Te pagamos hoy</td><td>' + pesos(r.total) + '</td></tr>' +
       (hayRec ? '<tr><td>Efectivo que tienes (sin transferencias)</td><td>' + pesos(r.rec) + '</td></tr>' : '');
-    var falta = deRuta && r.gest < L.paqueteo_minimo && r.gest > 0 ? '<p class="small" style="color:var(--warn);margin:8px 0 0">Te faltan ' + (L.paqueteo_minimo - r.gest) + ' paquetes para el mínimo: hoy no hay pago extra.</p>' : '';
+    var falta = deRuta && r.gest < L.paqueteo_minimo && r.gest > 0 ? '<p class="small" style="color:var(--warn);margin:var(--s2) 0 0">Te faltan ' + (L.paqueteo_minimo - r.gest) + ' paquetes para el mínimo: hoy no hay pago extra.</p>' : '';
     var big = hayRec ? (r.neto >= 0
       ? '<div class="lqbig"><span>Debes entregar en efectivo</span><b>' + pesos(r.neto) + '</b></div>'
       : '<div class="lqbig neg"><span>La empresa te debe</span><b>' + pesos(-r.neto) + '</b></div>')
       : '<div class="lqbig"><span>Te pagamos hoy</span><b>' + pesos(r.total) + '</b></div>';
-    el.innerHTML = '<h2>🧾 Resumen</h2>' + big + '<table class="lqt">' + rows + '</table>' + falta;
+    el.innerHTML = '<h2>Resumen</h2>' + big + '<table class="lqt">' + rows + '</table>' + falta;
     if ($('lqFootTx')) $('lqFootTx').innerHTML = hayRec ? (r.neto >= 0 ? 'Entregas<br><b>' + pesos(r.neto) + '</b>' : 'Te deben<br><b>' + pesos(-r.neto) + '</b>') : 'Te pagamos<br><b>' + pesos(r.total) + '</b>';
   }
   function paintBloq(b) {
@@ -335,7 +336,7 @@
   }
   function radio(ov, name) { var r = ov.querySelectorAll('[name="' + name + '"]'); for (var i = 0; i < r.length; i++) if (r[i].type === 'hidden' || r[i].checked) return r[i].value; return ''; }
   function photoBox(id, txt) {
-    return '<input type="file" accept="image/*" id="' + id + 'In" class="hfile"><label for="' + id + 'In" class="phbtn lqph" id="' + id + '"><span class="phi">📷</span><b>' + txt + '</b></label>';
+    return '<input type="file" accept="image/*" id="' + id + 'In" class="hfile"><label for="' + id + 'In" class="phbtn lqph" id="' + id + '"><span class="phi">' + ic('camera', 'ic-lg') + '</span><b>' + txt + '</b></label>';
   }
   // Prepara la foto al elegirla (reducida en el celular) y la sube al guardar
   function bindPhoto(ov, id, holder) {
@@ -413,8 +414,8 @@
     if (!r.gest && !L.operadores.some(function (o) { return o.transferencias.length || o.recaudo.domicilios; })) { toast('Escribe primero los paquetes de tu planilla'); return; }
     var hayRec = L.operadores.some(function (o) { return o.campos && (o.campos.domicilios || o.campos.cuotas); });
     uiDialog({
-      tone: 'info', icon: '🧾', title: '¿Enviar tu liquidación?',
-      message: r.gest + ' paquetes gestionados · te pagamos ' + pesos(r.total) + (hayRec ? '\n' + (r.neto >= 0 ? 'Debes entregar ' + pesos(r.neto) + ' en efectivo.' : 'La empresa te debe ' + pesos(-r.neto) + '.') : '') + '\n\nDespués de enviarla no la puedes cambiar.',
+      tone: 'info', title: '¿Enviar tu liquidación?',
+      message: r.gest + ' paquetes gestionados, te pagamos ' + pesos(r.total) + (hayRec ? '\n' + (r.neto >= 0 ? 'Debes entregar ' + pesos(r.neto) + ' en efectivo.' : 'La empresa te debe ' + pesos(-r.neto) + '.') : '') + '\n\nDespués de enviarla no la puedes cambiar.',
       confirmText: 'Sí, enviar', cancelText: 'Revisar',
     }, function (ok) {
       if (!ok) return;
