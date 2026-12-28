@@ -389,6 +389,28 @@ const MIGRATIONS = [
    );
    CREATE INDEX liq_cambios_liq_idx ON liq_cambios (liquidacion_id, created_at);
    CREATE INDEX liquidaciones_sede_fecha_idx ON liquidaciones (sede_id, fecha);`,
+
+  // 7. Campos de liquidación por zona (ajustes sobre los de la sede) y campos personalizados.
+  `ALTER TABLE liq_zonas ADD COLUMN campos JSONB;
+   CREATE TABLE liq_campos_extra (
+     id SERIAL PRIMARY KEY,
+     sede_id INT REFERENCES sedes(id) ON DELETE CASCADE,
+     nombre TEXT NOT NULL,
+     tipo TEXT NOT NULL CHECK (tipo IN ('numero','dinero','texto','sino')),
+     efecto TEXT NOT NULL DEFAULT 'informativo' CHECK (efecto IN ('informativo','suma_pago','resta_pago')),
+     obligatorio BOOLEAN NOT NULL DEFAULT FALSE,
+     ayuda TEXT,
+     zonas INT[],
+     orden INT NOT NULL DEFAULT 0,
+     active BOOLEAN NOT NULL DEFAULT TRUE,
+     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+   );
+   CREATE TABLE liq_valores_extra (
+     liquidacion_id BIGINT NOT NULL REFERENCES liquidaciones(id) ON DELETE CASCADE,
+     campo_id INT NOT NULL REFERENCES liq_campos_extra(id) ON DELETE CASCADE,
+     valor TEXT,
+     PRIMARY KEY (liquidacion_id, campo_id)
+   );`,
 ];
 
 async function migrate() {

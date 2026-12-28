@@ -56,10 +56,11 @@
   }
 
   // Motor (copia del servidor) para ver los totales al instante mientras se digita
+  const ajusteExtras = f => (H && H.extras ? H.extras : []).reduce((a, x) => a + (x.tipo === 'dinero' && x.efecto !== 'informativo' && f.extras && f.extras[x.id] ? (x.efecto === 'suma_pago' ? 1 : -1) * (parseInt(f.extras[x.id], 10) || 0) : 0), 0);
   function calcular(f, ops, tarifas) {
     let gest = 0, rec = 0, ver = 0;
     for (const o of ops) {
-      const c = f.celdas[o.id] || {}, k = o.campos;
+      const c = f.celdas[o.id] || {}, k = (f.campos_op || (H && H.campos_sede_op) || {})[o.id] || o.campos;
       gest += (c.total || 0) - (k.dobles ? c.dobles || 0 : 0) - (k.dejados ? c.dejados || 0 : 0);
       rec += (k.domicilios ? c.domicilios || 0 : 0) + (k.cuotas ? c.cuotas || 0 : 0) - (k.transferencias ? c.transferencias || 0 : 0);
       ver += k.veredas ? c.veredas || 0 : 0;
@@ -70,7 +71,7 @@
     else if (f.esquema === 'PRIORITARIO') { pag = extras; tarifa = tarifas.extraPrioritario; }
     else if (f.esquema === 'APOYO_EXTERNO_RUTA') { pag = gest; tarifa = tarifas.externoRuta; }
     else if (f.esquema === 'APOYO_EXTERNO_PRIORITARIO') { pag = gest; tarifa = tarifas.externoPrioritario; }
-    const pagos = pag * (tarifa || 0) + ver * (tarifas.vereda || 0) + (f.otros_pagos || 0);
+    const pagos = pag * (tarifa || 0) + ver * (tarifas.vereda || 0) + (f.otros_pagos || 0) + ajusteExtras(f);
     return { gest, extras: ['RUTA_ESTANDAR', 'PRIORITARIO'].includes(f.esquema) ? extras : 0, pagamos: pagos, recaudo: rec, neto: rec - pagos };
   }
 
@@ -99,6 +100,11 @@
     for (const o of H.operadores) for (const f of Object.keys(FIELD)) if (o.campos[f]) {
       cols.push({ k: f, op: o.id, g: o.nombre, gid: 'o' + o.id, label: FIELD[f][0], type: FIELD[f][1], w: FIELD[f][2], help: FIELD_HELP[f] });
     }
+    for (const x of H.extras || []) {
+      cols.push({ k: 'x' + x.id, extra: x, g: 'Otros datos', gid: 'x', label: x.nombre, w: x.tipo === 'texto' ? 150 : x.tipo === 'dinero' ? 104 : 84,
+        type: x.tipo === 'texto' ? 'text' : x.tipo === 'sino' ? 'sino' : x.tipo === 'dinero' ? 'money' : 'num',
+        help: [x.ayuda, x.efecto === 'suma_pago' ? 'Se suma a lo que le pagamos' : x.efecto === 'resta_pago' ? 'Se resta de lo que le pagamos' : '', x.obligatorio ? 'Obligatorio' : '', x.zonas ? 'Solo en algunas zonas' : ''].filter(Boolean).join(' · ') });
+    }
     cols.push(
       { k: 'gest', g: 'Resultado', gid: 'r', label: 'Gestion.', w: 74, type: 'calc', help: 'Planilla − dobles − dejados en oficina' },
       { k: 'extras', g: 'Resultado', gid: 'r', label: 'Extras', w: 62, type: 'calc', help: 'Paquetes por encima del mínimo' },
@@ -119,7 +125,7 @@
     for (const u of H.sin_liquidacion) {
       const celdas = {}; H.operadores.forEach(o => { celdas[o.id] = { total: 0, devoluciones: 0, dobles: 0, dejados: 0, domicilios: 0, cuotas: 0, transferencias: 0, ntrans: 0, veredas: 0 }; });
       rows.push({ key: 'U' + u.user_id, empty: true, u, user_id: u.user_id, nombre: u.nombre, foto_id: u.foto_id, novedad: u.novedad,
-        f: { id: null, estado: null, esquema: 'RUTA_ESTANDAR', zona_id: null, minimo: 0, otros_pagos: 0, celdas, alertas: [], bloqueantes: [], editadas: [], llenado: {} } });
+        f: { id: null, estado: null, esquema: 'RUTA_ESTANDAR', zona_id: null, minimo: 0, otros_pagos: 0, celdas, extras: {}, campos_op: H.campos_sede_op, alertas: [], bloqueantes: [], editadas: [], llenado: {} } });
     }
     rows.sort((a, b) => a.nombre.localeCompare(b.nombre) || (a.f.linea || 0) - (b.f.linea || 0));
     return rows;
@@ -231,6 +237,7 @@
   // ---------- dibujar la hoja ----------
   function cellVal(row, col) {
     const f = row.f;
+    if (col.extra) { const v = (f.extras || {})[col.extra.id]; return col.type === 'num' || col.type === 'money' ? (parseInt(v, 10) || 0) : v == null ? '' : v; }
     if (col.op) return (f.celdas[col.op] || {})[col.k] || 0;
     if (col.k === 'minimo') return f.minimo || 0;
     if (col.k === 'otros_pagos') return f.otros_pagos || 0;
@@ -242,7 +249,9 @@
   const llevaZona = f => !!(H.esquemas.find(e => e.valor === f.esquema) || {}).llevaZona;
   /** ¿Se puede editar? Devuelve '' si sí, o el motivo si no. */
   function bloqueo(row, col) {
-    if (!['num', 'money', 'select'].includes(col.type)) return col.type === 'link' ? 'link' : 'calc';
+    if (!['num', 'money', 'select', 'text', 'sino'].includes(col.type)) return col.type === 'link' ? 'link' : 'calc';
+    if (col.op && !((row.f.campos_op || H.campos_sede_op || {})[col.op] || {})[col.k]) return 'na';
+    if (col.extra && col.extra.zonas && !col.extra.zonas.includes(row.f.zona_id)) return 'na';
     if (row.novedad) return 'Tiene excusa ese día. Quítala (en el detalle) para llenar la liquidación.';
     if (row.f.estado === 'APROBADA') return 'Está aprobada. Reábrela para corregir.';
     if (row.f.estado === 'ANULADA') return 'Está anulada.';
@@ -254,8 +263,11 @@
     let cls = 'c t-' + col.type, inner = '', title = '';
     if (col.fz) cls += ' fz';
     if (col.type === 'sem') {
-      inner = row.novedad ? '🗒' : row.empty ? '<span class="dot0">○</span>' : f.estado === 'APROBADA' ? '🔒' : f.estado === 'ANULADA' ? '✖' : (SEM[f.semaforo] || [''])[0];
-      title = row.novedad ? 'Con excusa' : row.empty ? 'Sin llenar' : f.estado === 'APROBADA' ? 'Aprobada' : (SEM[f.semaforo] || ['', ''])[1];
+      const borrador = f.estado === 'EN_DILIGENCIAMIENTO';
+      inner = row.novedad ? '🗒' : row.empty ? '<span class="dot0">○</span>' : f.estado === 'APROBADA' ? '🔒' : f.estado === 'ANULADA' ? '✖'
+        : borrador ? (f.bloqueantes.length ? '<span class="dotp">!</span>' : '<span class="dotd">✎</span>') : (SEM[f.semaforo] || [''])[0];
+      title = row.novedad ? 'Con excusa' : row.empty ? 'Sin llenar' : f.estado === 'APROBADA' ? 'Aprobada'
+        : borrador ? (f.bloqueantes.length ? 'Falta: ' + f.bloqueantes.map(x => x.mensaje).join(' ') : 'Sin enviar') : (SEM[f.semaforo] || ['', ''])[1];
     } else if (col.type === 'person') {
       const nv = row.novedad && H.novedades[row.novedad.tipo];
       const sub = nv ? `<span class="exc">${esc(nv[1] + ' ' + nv[0])}</span>`
@@ -270,6 +282,17 @@
       else if (!llevaZona(f)) inner = '<span class="na">—</span>';
       else { const z = H.zonas.find(x => x.id === v); inner = z ? esc(z.nombre) : f.zona ? esc(f.zona) : '<span class="ph">Elegir…</span>'; }
       if (!blk) inner += '<i class="caret">▾</i>';
+    } else if (blk === 'na') {
+      inner = '<span class="na" title="No aplica en esta zona">—</span>';
+    } else if (col.type === 'text') {
+      inner = esc(cellVal(row, col));
+      const pk = G.pend.get(row.key); if (pk && pk.cells.has('x:' + col.extra.id)) cls += pk.err ? ' err' : ' saving';
+      if (col.extra.obligatorio && !cellVal(row, col) && ABIERTA(f.estado)) cls += ' req';
+    } else if (col.type === 'sino') {
+      const v = cellVal(row, col); inner = v === 'SI' ? '<span class="yes">Sí</span>' : v === 'NO' ? '<span class="no">No</span>' : '<span class="z">—</span>';
+      if (!blk) inner += '<i class="caret">▾</i>';
+      const pk = G.pend.get(row.key); if (pk && pk.cells.has('x:' + col.extra.id)) cls += pk.err ? ' err' : ' saving';
+      if (col.extra.obligatorio && !v && ABIERTA(f.estado)) cls += ' req';
     } else if (col.type === 'num' || col.type === 'money') {
       const v = cellVal(row, col);
       if (col.k === 'minimo' && !llevaZona(f)) inner = '<span class="na">—</span>';
@@ -279,7 +302,8 @@
       const ed = col.op && (f.editadas || []).find(x => x.op === col.op && x.campo === col.k);
       if (ed) { cls += ' edited'; title = `El mensajero puso ${col.type === 'money' ? pesos(Number(ed.antes)) : ed.antes}. El liquidador lo cambió a las ${hora(ed.at)}.`; }
       const pk = G.pend.get(row.key);
-      if (pk && pk.cells.has(col.op + ':' + col.k)) cls += pk.err ? ' err' : ' saving';
+      if (pk && pk.cells.has(col.extra ? 'x:' + col.extra.id : col.op + ':' + col.k)) cls += pk.err ? ' err' : ' saving';
+      if (col.extra && col.extra.obligatorio && (f.extras || {})[col.extra.id] == null && ABIERTA(f.estado)) cls += ' req';
     } else if (col.type === 'link') {
       const c = f.celdas[col.op] || {};
       if (col.k === 'transferencias') {
@@ -304,7 +328,7 @@
       title = [f.creada_at && `Creada ${fechaHora(f.creada_at)}${f.creada_por ? ' por ' + f.creada_por : ''}`, l.mensajero_desde && `El mensajero llenó de ${hora(l.mensajero_desde)} a ${hora(l.mensajero_hasta)}`,
         f.enviada_at && `Enviada ${fechaHora(f.enviada_at)}`, l.admin_hasta && `Último cambio del liquidador ${fechaHora(l.admin_hasta)}`, f.aprobada_por && `Aprobó ${f.aprobada_por} ${fechaHora(f.aprobada_at)}`].filter(Boolean).join('\n');
     }
-    if (blk && blk !== 'calc' && blk !== 'link') cls += ' ro';
+    if (blk && blk !== 'calc' && blk !== 'link') cls += blk === 'na' ? ' nap' : ' ro';
     if (!blk) cls += ' ed';
     const st = col.fz ? ` style="left:${col.left}px"` : '';
     return `<td class="${cls}" data-r="${ri}" data-c="${ci}"${st}${title ? ` title="${esc(title)}"` : ''}>${inner}</td>`;
@@ -322,7 +346,8 @@
       if (c.k === 'nombre') return `<td class="c fz t-person"${st}><b>Total</b> <span class="muted small">${vivas.length} liquidaciones</span></td>`;
       if (c.fz) return `<td class="c fz"${st}></td>`;
       let v = null;
-      if (c.op) v = vivas.reduce((a, r) => a + ((r.f.celdas[c.op] || {})[c.k] || 0), 0);
+      if (c.extra) v = c.type === 'num' || c.type === 'money' ? vivas.reduce((a, r) => a + cellVal(r, c), 0) : null;
+      else if (c.op) v = vivas.reduce((a, r) => a + ((r.f.celdas[c.op] || {})[c.k] || 0), 0);
       else if (['gest', 'extras', 'pagamos', 'recaudo', 'neto', 'otros_pagos'].includes(c.k)) v = vivas.reduce((a, r) => a + (cellVal(r, c) || 0), 0);
       if (v == null) return '<td class="c"></td>';
       const money = c.type === 'money' || c.type === 'calcm' || c.k === 'transferencias';
@@ -380,6 +405,7 @@
   function explicar(row, col) {
     const b = bloqueo(row, col);
     if (b === 'link') return openDrawer(row, col.k);
+    if (b === 'na') return toast(col.extra ? 'Este campo no aplica en la zona de este mensajero' : 'Este campo no se pide en la zona de este mensajero', 2400);
     if (b === 'calc') return toast('Esta celda se calcula sola', 1800);
     if (b) {
       if (row.f.estado === 'APROBADA') return ask({ tone: 'warn', title: 'Esta liquidación está aprobada', message: '¿Quieres reabrirla para corregirla? Vuelve a quedar "por revisar".', input: { label: 'Motivo', placeholder: 'Ej: faltaba una vereda' }, validate: v => v ? '' : 'Escribe el motivo', confirmText: 'Reabrir' })
@@ -392,6 +418,16 @@
     if (!row || !col) return;
     if (bloqueo(row, col)) return explicar(row, col);
     const cell = td(G.act.r, G.act.c);
+    if (col.type === 'sino') {
+      const cur = cellVal(row, col);
+      cell.innerHTML = `<select class="cin"><option value="">—</option><option value="SI" ${cur === 'SI' ? 'selected' : ''}>Sí</option><option value="NO" ${cur === 'NO' ? 'selected' : ''}>No</option></select>`;
+      const s2 = cell.firstChild; G.editing = { row, col, input: s2 };
+      s2.focus();
+      s2.onchange = () => { const v = s2.value; endEdit(); setExtra(row, col, v); $('sheet').focus(); };
+      s2.onblur = () => { if (G.editing && G.editing.input === s2) { endEdit(); redrawRow(row); } };
+      s2.onkeydown = e => { if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); endEdit(); redrawRow(row); $('sheet').focus(); if (e.key === 'Tab') move(0, e.shiftKey ? -1 : 1); } e.stopPropagation(); };
+      return;
+    }
     if (col.type === 'select') {
       const opts = col.k === 'esquema' ? H.esquemas.map(e => [e.valor, e.etiqueta]) : [['', 'Sin zona'], ...H.zonas.map(z => [z.id, `${z.nombre} (mín. ${z.paqueteo_minimo})`])];
       const cur = cellVal(row, col);
@@ -404,7 +440,8 @@
       return;
     }
     const cur = cellVal(row, col);
-    cell.innerHTML = `<input class="cin" inputmode="numeric" autocomplete="off" value="${initial != null ? esc(initial) : cur ? (col.type === 'money' ? miles(cur) : cur) : ''}">`;
+    cell.innerHTML = col.type === 'text' ? `<input class="cin txt" autocomplete="off" maxlength="200" value="${esc(initial != null ? initial : cur)}">`
+      : `<input class="cin" inputmode="numeric" autocomplete="off" value="${initial != null ? esc(initial) : cur ? (col.type === 'money' ? miles(cur) : cur) : ''}">`;
     const inp = cell.firstChild; G.editing = { row, col, input: inp, typed: initial != null };
     inp.focus();
     if (initial == null) inp.select(); else inp.setSelectionRange(inp.value.length, inp.value.length);
@@ -424,10 +461,17 @@
   function endEdit() { const e = G.editing; G.editing = null; return e; }
   function commitEdit(fromBlur) {
     const e = endEdit(); if (!e) return true;
+    if (e.col.type === 'text') {
+      const v = e.input.value.trim();
+      if (v !== cellVal(e.row, e.col)) setExtra(e.row, e.col, v); else redrawRow(e.row);
+      if (!fromBlur) $('sheet').focus();
+      return true;
+    }
     const v = parseNum(e.input.value);
     if (isNaN(v) || v < 0) { toast('Escribe un número entero, sin decimales ni negativos', 2600); redrawRow(e.row); if (!fromBlur) $('sheet').focus(); return false; }
     if (v !== cellVal(e.row, e.col)) {
       if (e.col.asg) { redrawRow(e.row); setAsignacion(e.row, e.col, v); }
+      else if (e.col.extra) setExtra(e.row, e.col, String(v));
       else setVals([{ row: e.row, col: e.col, v }]);
     } else redrawRow(e.row);
     if (!fromBlur) $('sheet').focus();
@@ -435,9 +479,17 @@
   }
   /** Cambia celdas de planilla/dinero: se ve al instante, se guarda en segundo plano y queda para deshacer. */
   function setVals(changes, { noUndo } = {}) {
-    const ok = changes.filter(x => x.col.op && ['num', 'money'].includes(x.col.type) && !bloqueo(x.row, x.col));
+    const ok = changes.filter(x => (x.col.op || x.col.extra) && ['num', 'money', 'text'].includes(x.col.type) && !bloqueo(x.row, x.col));
     const batch = [];
     for (const { row, col, v } of ok) {
+      if (col.extra) {
+        const before = (row.f.extras || {})[col.extra.id] ?? '', after = col.type === 'text' ? String(v) : String(Math.max(0, Math.round(v)));
+        if (String(before) === after) continue;
+        batch.push({ key: row.key, x: col.extra.id, before, after });
+        (row.f.extras || (row.f.extras = {}))[col.extra.id] = after === '' ? null : after;
+        queueExtra(row, col.extra.id, after);
+        continue;
+      }
       const c = row.f.celdas[col.op] || (row.f.celdas[col.op] = {});
       const max = col.type === 'money' ? 500000000 : 5000;
       const val = Math.min(Math.max(0, Math.round(v)), max);
@@ -453,8 +505,10 @@
   }
   function undo() {
     const b = G.undo.pop(); if (!b) return;
-    const ch = b.map(x => { const row = G.rows.find(r => r.key === x.key); const col = G.cols.find(c => c.op === x.op && c.k === x.k); return row && col ? { row, col, v: x.before } : null; }).filter(Boolean);
-    setVals(ch, { noUndo: true });
+    const ch = b.map(x => { const row = G.rows.find(r => r.key === x.key); const col = x.x ? G.cols.find(c => c.extra && c.extra.id === x.x) : G.cols.find(c => c.op === x.op && c.k === x.k); return row && col ? { row, col, v: x.x && col.type !== 'text' && col.type !== 'sino' ? (parseInt(x.before, 10) || 0) : x.before } : null; }).filter(Boolean);
+    const sino = ch.filter(x => x.col.type === 'sino');
+    sino.forEach(x => { (x.row.f.extras || (x.row.f.extras = {}))[x.col.extra.id] = x.v === '' ? null : x.v; queueExtra(x.row, x.col.extra.id, x.v); redrawRow(x.row); });
+    setVals(ch.filter(x => x.col.type !== 'sino'), { noUndo: true });
     toast(b.length > 1 ? `${b.length} cambios deshechos` : 'Cambio deshecho', 1400);
   }
   function saveState() {
@@ -463,9 +517,29 @@
     el.className = 'savest ' + (err ? 'err' : ps.length ? 'busy' : 'ok');
     el.textContent = err ? '⚠ Sin guardar (reintentando)' : ps.length ? 'Guardando…' : '✓ Todo guardado';
   }
-  function queueSave(row, op, k, v) {
+  function pendOf(row) {
     let p = G.pend.get(row.key);
-    if (!p) G.pend.set(row.key, p = { row, cells: new Set(), lineas: {}, timer: null, err: false });
+    if (!p) G.pend.set(row.key, p = { row, cells: new Set(), lineas: {}, extras: {}, timer: null, err: false });
+    return p;
+  }
+  function queueExtra(row, id, v) {
+    const p = pendOf(row);
+    p.cells.add('x:' + id); p.extras[id] = v;
+    clearTimeout(p.timer); p.timer = setTimeout(() => flushRow(row.key), 600);
+    saveState();
+  }
+  /** Campos propios de sí/no o texto: mismo autoguardado y se pueden deshacer. */
+  function setExtra(row, col, v) {
+    if (bloqueo(row, col)) return explicar(row, col);
+    const before = (row.f.extras || {})[col.extra.id] ?? '';
+    if (String(before) === String(v)) return redrawRow(row);
+    G.undo.push([{ key: row.key, x: col.extra.id, before, after: v }]); if ($('undoB')) $('undoB').disabled = false;
+    (row.f.extras || (row.f.extras = {}))[col.extra.id] = v === '' ? null : v;
+    queueExtra(row, col.extra.id, v);
+    redrawRow(row);
+  }
+  function queueSave(row, op, k, v) {
+    const p = pendOf(row);
     p.cells.add(op + ':' + k);
     (p.lineas[op] || (p.lineas[op] = { operador_id: op }))[k] = v;
     clearTimeout(p.timer); p.timer = setTimeout(() => flushRow(row.key), 600);
@@ -474,15 +548,15 @@
   async function flushRow(key) {
     const p = G.pend.get(key); if (!p || p.busy) return;
     p.busy = true; p.err = false;
-    const lineas = Object.values(p.lineas), sent = new Set(p.cells);
-    p.lineas = {}; p.cells = new Set();
+    const lineas = Object.values(p.lineas), extras = p.extras, sent = new Set(p.cells);
+    p.lineas = {}; p.extras = {}; p.cells = new Set();
     try {
       let created = false;
       if (!p.row.f.id) {
         const x = await api('POST', '/api/admin/liq/crear', { user_id: p.row.user_id, fecha: S.fecha });
         p.row.f.id = x.id; created = true;
       }
-      const r = await api('PUT', `/api/admin/liq/${p.row.f.id}/lineas`, { lineas });
+      const r = await api('PUT', `/api/admin/liq/${p.row.f.id}/lineas`, { lineas, extras });
       Object.assign(p.row.f, { resultado: r.resultado, semaforo: r.semaforo, alertas: r.alertas || [], bloqueantes: r.bloqueantes || [], estado: r.estado });
       p.busy = false;
       if (!p.cells.size) G.pend.delete(key); else flushRow(key);
@@ -491,6 +565,7 @@
     } catch (e) {
       p.busy = false; p.err = true;
       for (const l of lineas) { const cur = p.lineas[l.operador_id] || (p.lineas[l.operador_id] = { operador_id: l.operador_id }); for (const k of Object.keys(l)) if (cur[k] === undefined) cur[k] = l[k]; }
+      for (const k of Object.keys(extras)) if (p.extras[k] === undefined) p.extras[k] = extras[k];
       sent.forEach(c => p.cells.add(c));
       redrawRow(p.row); toast(e.message, 3500);
       if (/aprobada|anulada|reábrela/i.test(e.message)) { G.pend.delete(key); refresh(); }
@@ -583,7 +658,8 @@
         return k === 'Enter' && (b === 'calc') ? move(e.shiftKey ? -1 : 1, 0) : explicar(row, col);
       }
       if (k === 'Delete' || k === 'Backspace') { e.preventDefault(); return limpiar(); }
-      if (/^[0-9]$/.test(k)) { e.preventDefault(); if (col.type === 'select') return startEdit(); return bloqueo(row, col) ? explicar(row, col) : startEdit(k); }
+      if (col.type === 'text' && k.length === 1 && !bloqueo(row, col)) { e.preventDefault(); return startEdit(k); }
+      if (/^[0-9]$/.test(k)) { e.preventDefault(); if (col.type === 'select' || col.type === 'sino') return startEdit(); return bloqueo(row, col) ? explicar(row, col) : startEdit(k); }
     });
     sh.addEventListener('copy', e => {
       if (G.editing) return;
@@ -623,7 +699,8 @@
         if (!row || !col) continue;
         const raw = single ? grid[0][0] : (grid[i] || [])[j];
         if (raw == null) continue;
-        if (!col.op || !['num', 'money'].includes(col.type) || bloqueo(row, col)) { skipped++; continue; }
+        if (!(col.op || col.extra) || !['num', 'money', 'text'].includes(col.type) || bloqueo(row, col)) { skipped++; continue; }
+        if (col.type === 'text') { changes.push({ row, col, v: raw.trim() }); continue; }
         const v = parseNum(raw); if (isNaN(v) || v < 0) { bad++; continue; }
         changes.push({ row, col, v });
       }
@@ -633,7 +710,7 @@
   }
   function limpiar() {
     const g = range(), ch = [];
-    for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) { const row = G.vis[r], col = G.cols[c]; if (row && col && col.op && !bloqueo(row, col)) ch.push({ row, col, v: 0 }); }
+    for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) { const row = G.vis[r], col = G.cols[c]; if (row && col && (col.op || (col.extra && col.type !== 'sino')) && !bloqueo(row, col)) ch.push({ row, col, v: col.type === 'text' ? '' : 0 }); }
     if (ch.length) setVals(ch);
     else { const row = G.vis[G.act.r], col = G.cols[G.act.c]; if (row && col) explicar(row, col); }
   }
@@ -743,6 +820,7 @@
             <tr class="tt"><td>Le pagamos</td><td class="num">${pesos(r.totalAPagar)}</td></tr>
             <tr><td>Efectivo recaudado (sin transferencias)</td><td class="num">${pesos(r.recaudoTotal)}</td></tr>
           </table>
+          ${l.extras && l.extras.length ? `<h3 class="sec-t">📝 Otros datos</h3><table class="t dwt">${l.extras.map(x => `<tr><td>${esc(x.nombre)}${x.efecto !== 'informativo' ? ` <span class="muted small">(${x.efecto === 'suma_pago' ? 'suma' : 'resta'})</span>` : ''}</td><td class="num">${x.valor == null ? '<span class="muted">—</span>' : x.tipo === 'dinero' ? pesos(Number(x.valor)) : x.tipo === 'sino' ? (x.valor === 'SI' ? 'Sí' : 'No') : esc(x.valor)}</td></tr>`).join('')}</table>` : ''}
           ${l.minimo_motivo ? `<p class="small muted">* Mínimo especial: ${esc(l.minimo_motivo)}</p>` : ''}
           <p class="small muted">💡 La jornada, la zona, el mínimo, los números y los otros pagos se cambian directamente en la hoja.</p>`;
       } else if (DW.tab === 'transferencias') {
@@ -1071,122 +1149,355 @@
   }
 
   // =====================================================================
-  // CONFIGURACIÓN (por sede: activación y campos; generales: zonas, tarifas, operadores)
+  // CONFIGURACIÓN — secciones simples: Sedes, Formulario, Zonas, Tarifas, Operadores, Horario
   // =====================================================================
+  const CFG_TABS = [['sedes', '🏢', 'Sedes', '¿Quién la llena en cada sede?'], ['form', '📝', 'Formulario', 'Qué se pide y campos propios'], ['zonas', '🗺', 'Zonas', 'Mínimo de paquetes y campos por zona'],
+    ['tarifas', '💲', 'Tarifas', 'Cuánto se paga'], ['ops', '🏭', 'Operadores', 'Helpharma, Diswifarma…'], ['hora', '⏰', 'Horario', 'Hora de corte']];
+  const STD = [
+    { g: 'Paquetes', items: [['total', 'Total de la planilla', 'Siempre se pide', true], ['devoluciones', 'Devueltos', 'Paquetes que devolvió'], ['dobles', 'Dobles', 'Repetidos en la planilla (se restan)'], ['dejados', 'Dejados en oficina', 'No salieron (se restan)']] },
+    { g: 'Dinero', items: [['domicilios', 'Cobrado en domicilios', 'Todo lo cobrado, incluidas transferencias'], ['cuotas', 'Cuotas moderadoras', 'Dinero de cuotas'], ['transferencias', 'Transferencias', 'Nequi, Daviplata, Bancolombia…']] },
+    { g: 'Otros', items: [['veredas', 'Entregas en vereda', 'Se pagan aparte']] },
+  ];
+  const TIPO_TXT = { numero: ['🔢', 'Número'], dinero: ['💲', 'Dinero'], texto: ['🔤', 'Texto'], sino: ['✅', 'Sí / No'] };
+  const EFECTO_TXT = { informativo: 'Solo para registro', suma_pago: 'Se suma a lo que le pagamos', resta_pago: 'Se resta de lo que le pagamos' };
+  S.cfgTab = S.cfgTab || 'sedes';
+
   async function config() {
-    const main = A.main(), sup = A.meta().usuario.super_admin;
+    const main = A.main();
     const c = await loadCfg(true);
     const sd = c.sedes.find(x => x.id === S.sede) || c.sedes[0];
-    const cp = sd.campos;
-    const TK = Object.keys(c.tarifa_txt);
-    const CAMPOS = [['devoluciones', 'Devueltos', 'Paquetes que el mensajero devolvió'], ['dobles', 'Dobles', 'Paquetes repetidos en la planilla (se restan)'], ['dejados', 'Dejados en oficina', 'Paquetes que no salieron (se restan)'],
-      ['domicilios', 'Cobrado en domicilios', 'Todo lo cobrado, incluidas las transferencias'], ['cuotas', 'Cuotas moderadoras', 'Dinero de cuotas moderadoras'], ['transferencias', 'Transferencias', 'Pagos por Nequi, Daviplata, Bancolombia…'], ['veredas', 'Entregas en vereda', 'Se pagan aparte']];
     main.innerHTML = sedeBar() + `
-      <div class="lhead"><div><h2>Configuración · ${esc(sd.nombre)}</h2><div class="muted small">Quién la llena y qué campos se piden aplica solo a esta sede. Zonas generales, tarifas y operadores son para todas.</div></div></div>
-      <div class="grid2">
-        <div class="card"><h3>📱 ¿Quién la llena?</h3>
-          <label class="sw big"><input type="checkbox" id="cfAct" ${sd.liquidacion_activa ? 'checked' : ''}><i></i><span>${sd.liquidacion_activa ? 'Los mensajeros la llenan desde el celular' : 'Apagada para mensajeros: la llena el liquidador'}</span></label>
-          <p class="small muted">Encendida: los ${sd.mensajeros} mensajeros de la sede ven “💰 Liquidación” junto a la inspección. Apagada: no la ven y el liquidador la llena en la hoja.</p>
-          <hr><label class="sw"><input type="checkbox" data-cp="zona_mensajero" ${cp.zona_mensajero ? 'checked' : ''}><i></i><span>El mensajero elige su zona</span></label>
-          <label class="sw"><input type="checkbox" data-cp="foto_comprobante" ${cp.foto_comprobante ? 'checked' : ''}><i></i><span>Foto del comprobante obligatoria en transferencias</span></label>
-          <div class="fgrid" style="margin-top:10px"><label class="f"><span>Hora de corte (después sale “tarde”) · todas las sedes</span><input type="time" id="hc" value="${c.hora_corte}" ${sup ? '' : 'disabled'}></label></div>
-        </div>
-        <div class="card"><h3>📝 Campos que se llenan en esta sede</h3>
-          <div class="f"><span class="lql">Operadores con los que trabaja la sede</span><div class="chips">${c.operadores.filter(o => o.active).map(o => `<label class="exo"><input type="checkbox" data-op="${o.id}" ${!cp.operadores || cp.operadores.includes(o.id) ? 'checked' : ''}><span>${esc(o.nombre)}</span></label>`).join('')}</div></div>
-          <div class="f"><span class="lql">Campos (el total de la planilla siempre se pide)</span>
-            <div class="cflist">${CAMPOS.map(([k, t, h]) => `<label class="cfi"><input type="checkbox" data-cp="${k}" ${cp[k] ? 'checked' : ''}><span><b>${t}</b><small>${h}</small></span></label>`).join('')}</div></div>
-          <div class="actions"><span class="small muted" id="cfMsg" style="flex:1;align-self:center"></span><button class="btn" id="cfSave" disabled>Guardar campos</button></div>
-          <p class="small muted">Las liquidaciones abiertas se recalculan; las aprobadas no cambian. Un campo apagado no se pide ni se suma, y desaparece de la hoja y del celular.</p>
-        </div>
-      </div>
-      <div class="card"><div class="bar" style="margin:0 0 6px"><h3 style="margin:0">🗺 Zonas y mínimo de paquetes</h3><span class="grow"></span><input type="search" id="zq" placeholder="Buscar zona…" style="max-width:220px;min-height:38px;padding:6px 10px"><button class="btn sm" id="zNew">+ Nueva zona</button></div>
-        <p class="small muted" style="margin-top:0">El mínimo es cuántos paquetes cubre el día; desde el siguiente se paga extra. Si lo cambias, aplica a las liquidaciones abiertas de hoy en adelante.</p>
-        <div class="tscroll"><table class="t" id="zt"></table></div></div>
-      <div class="grid2">
-        <div class="card"><h3>💲 Tarifas vigentes hoy</h3>
-          <table class="t">${TK.map(k => `<tr><td>${esc(c.tarifa_txt[k])}</td><td class="num"><b>${pesos(c.tarifas_vigentes[c.tarifa_key[k]])}</b></td></tr>`).join('')}</table>
-          ${sup ? `<details style="margin-top:10px"><summary><b>Cambiar una tarifa</b></summary>
-            <form id="tf" class="fgrid" style="margin-top:8px"><label class="f"><span>Tarifa</span><select name="codigo">${TK.map(k => `<option value="${k}">${esc(c.tarifa_txt[k])}</option>`).join('')}</select></label>
-            <label class="f"><span>Nuevo valor</span><input type="number" name="valor" min="0" step="1" required></label>
-            <label class="f"><span>Rige desde</span><input type="date" name="vigente_desde" value="${A.meta().hoy.date}" required></label>
-            <div style="align-self:end;margin-bottom:10px"><button class="btn">Guardar tarifa</button></div></form>
-            <table class="t small">${c.tarifas.map(t => `<tr><td>${esc(c.tarifa_txt[t.codigo])}</td><td class="num">${pesos(t.valor)}</td><td>desde ${fF(t.vigente_desde)}</td><td class="muted">${esc(t.autor || '')}</td></tr>`).join('')}</table></details>` : '<p class="small muted">Solo el administrador general cambia tarifas.</p>'}
-        </div>
-        <div class="card"><h3>🏭 Operadores</h3>
-          <table class="t"><thead><tr><th>Nombre</th><th>Cobra</th><th>Desglose</th><th>Veredas</th>${sup ? '<th></th>' : ''}</tr></thead><tbody>
-          ${c.operadores.map(o => `<tr class="${o.active ? '' : 'off'}"><td><b>${esc(o.nombre)}</b> <code class="small">${esc(o.codigo)}</code>${o.active ? '' : ' <span class="muted small">inactivo</span>'}</td><td>${o.maneja_recaudo ? '✔' : '—'}</td><td>${o.maneja_desglose ? '✔' : '—'}</td><td>${o.maneja_veredas ? '✔' : '—'}</td>${sup ? `<td><button class="btn sm sec" data-opx="${o.id}">✏️</button></td>` : ''}</tr>`).join('')}
-          </tbody></table>${sup ? '<div class="actions"><button class="btn sm sec" id="opNew">+ Nuevo operador</button></div>' : ''}</div>
+      <div class="cfg">
+        <nav class="cfgnav" aria-label="Secciones">${CFG_TABS.map(([k, i, t, h]) => `<button data-ct="${k}" class="${S.cfgTab === k ? 'on' : ''}"><span class="ci">${i}</span><span><b>${t}</b><small>${h}</small></span></button>`).join('')}</nav>
+        <section class="cfgbody" id="cfgb"></section>
       </div>`;
     bindSedeBar();
-    $('cfAct').onchange = async e => {
-      const on = e.target.checked;
-      const ok = await ask(on ? { tone: 'info', icon: '📱', title: `¿Encender para los mensajeros de ${sd.nombre}?`, message: `Los ${sd.mensajeros} mensajeros verán “💰 Liquidación” en su celular y podrán llenarla y enviarla.`, confirmText: 'Encender' }
-        : { tone: 'warn', title: `¿Apagar para los mensajeros de ${sd.nombre}?`, message: 'Dejan de verla. Lo que ya llenaron se conserva y la puedes seguir llenando tú.', confirmText: 'Apagar' });
-      if (!ok) { e.target.checked = !on; return; }
-      try { await api('PUT', '/api/admin/liq/sedes/' + sd.id, { activa: on }); toast(on ? 'Encendida para mensajeros' : 'Apagada para mensajeros'); config(); } catch (er) { toast(er.message); e.target.checked = !on; }
+    main.querySelectorAll('[data-ct]').forEach(b => b.onclick = () => { if (FORM.dirty && !confirmDescartar()) return; S.cfgTab = b.dataset.ct; main.querySelectorAll('[data-ct]').forEach(x => x.classList.toggle('on', x === b)); cfgSection(c, sd); });
+    cfgSection(c, sd);
+  }
+  const confirmDescartar = () => window.confirm('Tienes cambios sin guardar en el formulario. ¿Descartarlos?');
+  function cfgSection(c, sd) {
+    FORM.dirty = false;
+    ({ sedes: cfgSedes, form: cfgForm, zonas: cfgZonas, tarifas: cfgTarifas, ops: cfgOps, hora: cfgHora })[S.cfgTab](c, sd, $('cfgb'));
+  }
+  const camposResumen = (c, sd) => {
+    const cp = sd.campos, ops = c.operadores.filter(o => o.active && (!cp.operadores || cp.operadores.includes(o.id)));
+    const on = STD.flatMap(g => g.items).filter(([k]) => k === 'total' || cp[k]).length, tot = STD.flatMap(g => g.items).length;
+    const propios = c.extras.filter(x => x.sede_id === sd.id || !x.sede_id).length;
+    return { ops, on, tot, propios };
+  };
+
+  // ---------- Sedes ----------
+  function cfgSedes(c, sd, box) {
+    box.innerHTML = `<div class="cfgh"><h2>🏢 Sedes</h2><p>Cada sede decide si sus mensajeros llenan la liquidación desde el celular o si la llena el liquidador. Toca <b>Formulario</b> para elegir qué se pide en cada una.</p></div>
+      <div class="sedecards">${c.sedes.map(x => { const r = camposResumen(c, x); return `
+        <article class="scard ${x.id === sd.id ? 'cur' : ''}">
+          <header><span class="sic">🏢</span><div><h3>${esc(x.nombre)}</h3><span class="muted small">${x.mensajeros} mensajero${x.mensajeros === 1 ? '' : 's'}</span></div>${x.id === sd.id ? '<span class="pill p-na">Seleccionada</span>' : ''}</header>
+          <label class="sw big"><input type="checkbox" data-act="${x.id}" ${x.liquidacion_activa ? 'checked' : ''}><i></i><span>${x.liquidacion_activa ? '📱 Los mensajeros la llenan' : '🧑‍💼 La llena el liquidador'}</span></label>
+          <ul class="sfacts"><li><b>${r.ops.map(o => esc(o.nombre)).join(', ') || '—'}</b><span>Operadores</span></li><li><b>${r.on} de ${r.tot}</b><span>Campos que se piden</span></li><li><b>${r.propios}</b><span>Campos propios</span></li></ul>
+          <div class="actions" style="justify-content:flex-start"><button class="btn sm" data-form="${x.id}">📝 Editar formulario</button><button class="btn sm sec" data-zon="${x.id}">🗺 Zonas</button></div>
+        </article>`; }).join('')}</div>`;
+    box.querySelectorAll('[data-act]').forEach(cb => cb.onchange = async () => {
+      const x = c.sedes.find(y => String(y.id) === cb.dataset.act), on = cb.checked;
+      const ok = await ask(on ? { tone: 'info', icon: '📱', title: `¿Encender para los mensajeros de ${x.nombre}?`, message: `Los ${x.mensajeros} mensajeros verán “💰 Liquidación” en su celular y podrán llenarla y enviarla.`, confirmText: 'Encender' }
+        : { tone: 'warn', title: `¿Apagar para los mensajeros de ${x.nombre}?`, message: 'Dejan de verla. Lo que ya llenaron se conserva y la puedes seguir llenando tú en la hoja.', confirmText: 'Apagar' });
+      if (!ok) { cb.checked = !on; return; }
+      try { await api('PUT', '/api/admin/liq/sedes/' + x.id, { activa: on }); toast(on ? 'Encendida para mensajeros' : 'Apagada para mensajeros'); config(); } catch (e) { toast(e.message); cb.checked = !on; }
+    });
+    const elegir = (id, tab) => { S.sede = Number(id); try { localStorage.setItem('liq_sede', S.sede); } catch (e) { } S.cfgTab = tab; config(); };
+    box.querySelectorAll('[data-form]').forEach(b => b.onclick = () => elegir(b.dataset.form, 'form'));
+    box.querySelectorAll('[data-zon]').forEach(b => b.onclick = () => elegir(b.dataset.zon, 'zonas'));
+  }
+
+  // ---------- Formulario (campos de la sede + campos propios) con vista previa del celular ----------
+  const FORM = { dirty: false, st: null };
+  function cfgForm(c, sd, box) {
+    const st = FORM.st = JSON.parse(JSON.stringify(sd.campos));
+    const activos = c.operadores.filter(o => o.active);
+    if (!st.operadores) st.operadores = activos.map(o => o.id);
+    const extras = () => c.extras.filter(x => x.sede_id === sd.id || !x.sede_id);
+    box.innerHTML = `<div class="cfgh"><h2>📝 Formulario de ${esc(sd.nombre)}</h2><p>Prende o apaga lo que se pide. A la derecha ves cómo le queda al mensajero en el celular. Una zona puede tener ajustes propios (en <b>Zonas</b>).</p></div>
+      <div class="formgrid">
+        <div class="formed">
+          <div class="card"><h3>🏭 Operadores de esta sede</h3><div class="optog">${activos.map(o => `<label class="tog"><input type="checkbox" data-fop="${o.id}" ${st.operadores.includes(o.id) ? 'checked' : ''}><span>${esc(o.nombre)}</span></label>`).join('')}</div></div>
+          ${STD.map(g => `<div class="card"><h3>${g.g === 'Paquetes' ? '📦' : g.g === 'Dinero' ? '💵' : '🏡'} ${g.g}</h3>${g.items.map(([k, t, h, fijo]) => `
+            <label class="frow ${fijo ? 'fijo' : ''}"><span><b>${t}</b><small>${h}</small></span>${fijo ? '<span class="lock">Siempre</span>' : `<span class="sw"><input type="checkbox" data-fk="${k}" ${st[k] ? 'checked' : ''}><i></i></span>`}</label>
+            ${k === 'transferencias' ? `<label class="frow sub ${st.transferencias ? '' : 'dim'}" id="fotoRow"><span><b>Foto del comprobante obligatoria</b><small>Si se apaga, la foto queda opcional</small></span><span class="sw"><input type="checkbox" data-fk="foto_comprobante" ${st.foto_comprobante ? 'checked' : ''}><i></i></span></label>` : ''}`).join('')}</div>`).join('')}
+          <div class="card"><h3>🗺 Zona</h3><label class="frow"><span><b>El mensajero elige su zona</b><small>Si se apaga, la asigna el liquidador en la hoja</small></span><span class="sw"><input type="checkbox" data-fk="zona_mensajero" ${st.zona_mensajero ? 'checked' : ''}><i></i></span></label></div>
+          <div class="card"><div class="bar" style="margin:0 0 4px"><h3 style="margin:0">✨ Campos propios</h3><span class="grow"></span><button class="btn sm" id="xNew">＋ Agregar campo</button></div>
+            <p class="small muted" style="margin-top:0">Cosas que no están arriba: peajes, gasolina, kilómetros, número de guía, “¿entregó el datáfono?”… Pueden ser solo informativos o sumar/restar a lo que se le paga.</p>
+            <div id="xList"></div></div>
+        </div>
+        <aside class="formprev"><div class="phone"><div class="pnotch"></div><div class="pscreen" id="prev"></div></div><p class="small muted" style="text-align:center">Vista previa del celular del mensajero</p></aside>
+      </div>
+      <div class="savebar hidden" id="sbar"><span>Tienes cambios sin guardar</span><span class="grow"></span><button class="btn sm sec" id="sbNo">Descartar</button><button class="btn sm" id="sbOk">Guardar cambios</button></div>`;
+    const preview = () => {
+      const ops = activos.filter(o => st.operadores.includes(o.id));
+      const f = (l, k) => `<div class="pf ${k ? 'k-' + k : ''}"><span>${l}</span><i></i></div>`;
+      const ex = extras().filter(x => !x.zonas);
+      const exZ = extras().filter(x => x.zonas);
+      $('prev').innerHTML = `<div class="ptop">💰 Liquidación</div>
+        ${st.zona_mensajero ? '<div class="pcard"><b>¿En qué zona trabajaste?</b>' + f('Elige tu zona…') + '</div>' : '<div class="pcard muted small">La zona la asigna el liquidador</div>'}
+        <div class="pcard"><b>📦 Paquetes</b>${ops.map(o => `<div class="pop">${esc(o.nombre)}</div>${f('Total de la planilla')}${[['devoluciones', 'Devueltos'], ['dobles', 'Dobles'], ['dejados', 'En oficina']].filter(([k]) => st[k] && o.maneja_desglose).map(([k, l]) => f(l)).join('')}`).join('') || '<div class="muted small">Sin operadores</div>'}</div>
+        ${ops.some(o => o.maneja_recaudo) && (st.domicilios || st.cuotas) ? `<div class="pcard"><b>💵 Dinero</b>${st.domicilios ? f('Cobrado en domicilios') : ''}${st.cuotas ? f('Cuotas moderadoras') : ''}</div>` : ''}
+        ${ops.some(o => o.maneja_recaudo) && st.transferencias ? `<div class="pcard"><b>📲 Transferencias</b><div class="pbtn">＋ Agregar transferencia</div>${st.foto_comprobante ? '<div class="muted small">📷 con foto del comprobante</div>' : ''}</div>` : ''}
+        ${ops.some(o => o.maneja_veredas) && st.veredas ? '<div class="pcard"><b>🏡 Veredas</b><div class="pbtn">＋ Agregar vereda</div></div>' : ''}
+        ${ex.length || exZ.length ? `<div class="pcard"><b>📝 Otros datos</b>${ex.map(x => f(esc(x.nombre) + (x.obligatorio ? ' *' : ''), x.tipo)).join('')}${exZ.length ? `<div class="muted small">+ ${exZ.length} solo en algunas zonas</div>` : ''}</div>` : ''}
+        <div class="pcard ptot"><span>Debes entregar</span><b>$ —</b></div><div class="pbtn main">Enviar liquidación</div>`;
     };
-    const dirty = () => { $('cfSave').disabled = false; $('cfMsg').textContent = 'Cambios sin guardar'; };
-    main.querySelectorAll('[data-cp], [data-op]').forEach(x => x.onchange = dirty);
-    $('cfSave').onclick = async () => {
-      const body = {};
-      main.querySelectorAll('[data-cp]').forEach(x => { body[x.dataset.cp] = x.checked; });
-      body.operadores = [...main.querySelectorAll('[data-op]')].filter(x => x.checked).map(x => Number(x.dataset.op));
-      try { const r = await api('PUT', `/api/admin/liq/sedes/${sd.id}/campos`, body); toast(`Campos guardados${r.recalculadas ? ` · ${r.recalculadas} liquidaciones recalculadas` : ''}`, 3500); config(); } catch (er) { toast(er.message); }
+    const drawX = () => {
+      const list = extras();
+      $('xList').innerHTML = list.length ? `<ul class="xlist">${list.map((x, i) => `<li>
+          <span class="xi">${TIPO_TXT[x.tipo][0]}</span>
+          <div class="xb"><b>${esc(x.nombre)}</b>${x.obligatorio ? ' <span class="pill p-bad">Obligatorio</span>' : ''}
+            <div class="xchips"><span>${TIPO_TXT[x.tipo][1]}</span>${x.tipo === 'dinero' ? `<span class="${x.efecto}">${EFECTO_TXT[x.efecto]}</span>` : ''}<span>${x.zonas ? `${x.zonas.length} zona${x.zonas.length === 1 ? '' : 's'}` : 'Todas las zonas'}</span>${x.sede_id ? '' : '<span>Todas las sedes</span>'}</div>
+            ${x.ayuda ? `<small class="muted">${esc(x.ayuda)}</small>` : ''}</div>
+          <div class="xa"><button class="ib" data-up="${x.id}" ${i === 0 ? 'disabled' : ''} title="Subir">↑</button><button class="ib" data-dn="${x.id}" ${i === list.length - 1 ? 'disabled' : ''} title="Bajar">↓</button><button class="ib" data-ex="${x.id}" title="Editar">✏️</button><button class="ib" data-del="${x.id}" title="Quitar">🗑</button></div></li>`).join('')}</ul>`
+        : '<div class="xempty">Aún no hay campos propios.<br><button class="btn sm sec" id="xNew2">＋ Crear el primero</button></div>';
+      if ($('xNew2')) $('xNew2').onclick = () => editExtra(null, sd, c);
+      $('xList').querySelectorAll('[data-ex]').forEach(b => b.onclick = () => editExtra(c.extras.find(x => String(x.id) === b.dataset.ex), sd, c));
+      $('xList').querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+        const x = c.extras.find(y => String(y.id) === b.dataset.del);
+        if (!(await ask({ tone: 'danger', title: `¿Quitar “${x.nombre}”?`, message: 'Deja de pedirse desde ya. Lo que ya se llenó se conserva en el historial y en los Excel anteriores.', confirmText: 'Quitar' }))) return;
+        try { await api('DELETE', '/api/admin/liq/campos-extra/' + x.id); toast('Campo quitado'); c.extras = c.extras.filter(y => y !== x); drawX(); preview(); } catch (e) { toast(e.message); }
+      });
+      const mover = async (idx, d) => {
+        const l = extras(); const a = l[idx], b2 = l[idx + d]; if (!a || !b2) return;
+        l.splice(idx, 1); l.splice(idx + d, 0, a);
+        try { for (let i = 0; i < l.length; i++) if (l[i].orden !== i) { await api('PUT', '/api/admin/liq/campos-extra/' + l[i].id, { orden: i }); l[i].orden = i; } c.extras.sort((x, y) => x.orden - y.orden); drawX(); preview(); } catch (e) { toast(e.message); }
+      };
+      $('xList').querySelectorAll('[data-up]').forEach(b => b.onclick = () => mover(extras().findIndex(x => String(x.id) === b.dataset.up), -1));
+      $('xList').querySelectorAll('[data-dn]').forEach(b => b.onclick = () => mover(extras().findIndex(x => String(x.id) === b.dataset.dn), 1));
     };
-    if (sup) $('hc').onchange = async e => { try { await api('PUT', '/api/admin/liq/hora-corte', { hora_corte: e.target.value }); toast('Hora de corte guardada'); } catch (er) { toast(er.message); } };
-    if ($('tf')) $('tf').onsubmit = async e => {
-      e.preventDefault(); const x = A.formData(e.target);
-      if (!(await ask({ tone: 'warn', title: 'Cambiar tarifa', message: `${c.tarifa_txt[x.codigo]}: ${pesos(Number(x.valor))} desde el ${fF(x.vigente_desde)}.`, confirmText: 'Guardar' }))) return;
-      try { const r = await api('POST', '/api/admin/liq/tarifas', { ...x, valor: Number(x.valor) }); toast(`Tarifa guardada${r.recalculadas ? ` · ${r.recalculadas} recalculadas` : ''}`, 4000); config(); } catch (er) { toast(er.message); }
+    const dirty = () => { FORM.dirty = true; $('sbar').classList.remove('hidden'); preview(); };
+    box.querySelectorAll('[data-fk]').forEach(cb => cb.onchange = () => { st[cb.dataset.fk] = cb.checked; if (cb.dataset.fk === 'transferencias') $('fotoRow').classList.toggle('dim', !cb.checked); dirty(); });
+    box.querySelectorAll('[data-fop]').forEach(cb => cb.onchange = () => {
+      const idn = Number(cb.dataset.fop);
+      st.operadores = cb.checked ? [...new Set([...st.operadores, idn])] : st.operadores.filter(x => x !== idn);
+      if (!st.operadores.length) { cb.checked = true; st.operadores = [idn]; return toast('La sede necesita al menos un operador'); }
+      dirty();
+    });
+    $('xNew').onclick = () => editExtra(null, sd, c);
+    $('sbNo').onclick = () => { FORM.dirty = false; cfgForm(c, sd, box); };
+    $('sbOk').onclick = async () => {
+      try {
+        const r = await api('PUT', `/api/admin/liq/sedes/${sd.id}/campos`, st);
+        sd.campos = r.campos; FORM.dirty = false; $('sbar').classList.add('hidden');
+        toast(`Formulario guardado${r.recalculadas ? ` · ${r.recalculadas} liquidaciones recalculadas` : ''}`, 3000);
+      } catch (e) { toast(e.message); }
     };
-    const drawZ = (q = '') => {
-      const list = c.zonas.filter(z => (!z.sede_id || z.sede_id === sd.id) && (!q || z.nombre.toLowerCase().includes(q.toLowerCase())));
-      $('zt').innerHTML = `<thead><tr><th>Zona</th><th>Alcance</th><th class="num">Mínimo</th><th>Estado</th><th></th></tr></thead><tbody>${list.map(z => `<tr class="${z.active ? '' : 'off'}"><td><b>${esc(z.nombre)}</b></td><td class="small muted">${z.sede_id ? 'Solo esta sede' : 'Todas las sedes'}</td><td class="num"><b>${z.paqueteo_minimo}</b></td><td>${z.active ? 'Activa' : 'Inactiva'}</td><td><button class="btn sm sec" data-z="${z.id}">✏️</button></td></tr>`).join('')}</tbody>`;
-      $('zt').querySelectorAll('[data-z]').forEach(bt => bt.onclick = () => editZona(c.zonas.find(z => String(z.id) === bt.dataset.z), sd));
+    drawX(); preview();
+    FORM.redraw = () => { drawX(); preview(); };
+  }
+  /** Crear o editar un campo propio. */
+  function editExtra(x, sd, c) {
+    const isNew = !x, sup = A.meta().usuario.super_admin;
+    x = x || { tipo: 'numero', efecto: 'informativo', obligatorio: false, zonas: null, sede_id: sd.id };
+    const zonas = c.zonas.filter(z => z.active && (!z.sede_id || z.sede_id === sd.id));
+    const b = modal(`<h2>${isNew ? '✨ Nuevo campo' : '✏️ Editar campo'}</h2><form id="xf">
+      <label class="f"><span>Nombre (así lo verá el mensajero)</span><input type="text" name="nombre" required maxlength="60" value="${esc(x.nombre || '')}" placeholder="Ej: Peajes, Kilómetros, ¿Entregó datáfono?"></label>
+      <div class="f"><span class="lql">Tipo</span><div class="tipos">${Object.entries(TIPO_TXT).map(([k, [i, t]]) => `<label class="tipo"><input type="radio" name="tipo" value="${k}" ${x.tipo === k ? 'checked' : ''}><span><em>${i}</em>${t}</span></label>`).join('')}</div></div>
+      <div class="f" id="efBox"><span class="lql">¿Afecta lo que se le paga?</span><div class="efs">${Object.entries(EFECTO_TXT).map(([k, t]) => `<label class="exo"><input type="radio" name="efecto" value="${k}" ${x.efecto === k ? 'checked' : ''}><span>${k === 'suma_pago' ? '➕ ' : k === 'resta_pago' ? '➖ ' : '📋 '}${t}</span></label>`).join('')}</div>
+        <small class="muted">Ej: “Peajes” suma (se le reembolsa); “Préstamo” resta (se le descuenta).</small></div>
+      <label class="f"><span>Ayuda (opcional, sale debajo del campo)</span><input type="text" name="ayuda" maxlength="160" value="${esc(x.ayuda || '')}" placeholder="Ej: Suma de todos los recibos de peaje"></label>
+      <label class="frow" style="border:1px solid var(--line);border-radius:10px;padding:8px 12px"><span><b>Obligatorio</b><small>No se puede enviar sin llenarlo</small></span><span class="sw"><input type="checkbox" name="obligatorio" ${x.obligatorio ? 'checked' : ''}><i></i></span></label>
+      <div class="f" style="margin-top:12px"><span class="lql">¿En qué zonas se pide?</span>
+        <div class="efs"><label class="exo"><input type="radio" name="alcz" value="todas" ${!x.zonas ? 'checked' : ''}><span>🌎 Todas las zonas</span></label><label class="exo"><input type="radio" name="alcz" value="algunas" ${x.zonas ? 'checked' : ''}><span>📍 Solo algunas</span></label></div>
+        <div id="zPick" class="${x.zonas ? '' : 'hidden'}"><input type="search" id="zpq" placeholder="Buscar zona…" style="margin:8px 0;min-height:38px;padding:6px 10px">
+          <div class="zpick">${zonas.map(z => `<label class="exo"><input type="checkbox" name="zz" value="${z.id}" ${x.zonas && x.zonas.includes(z.id) ? 'checked' : ''}><span>${esc(z.nombre)}</span></label>`).join('')}</div></div></div>
+      ${isNew && sup ? `<div class="f"><span class="lql">¿Para qué sedes?</span><div class="efs"><label class="exo"><input type="radio" name="sedex" value="${sd.id}" checked><span>Solo ${esc(sd.nombre)}</span></label><label class="exo"><input type="radio" name="sedex" value=""><span>Todas las sedes</span></label></div></div>` : ''}
+      <div class="actions"><button type="button" class="btn sec" id="xc">Cancelar</button><button class="btn">${isNew ? 'Crear campo' : 'Guardar'}</button></div></form>`);
+    const f = b.querySelector('#xf');
+    const sync = () => { b.querySelector('#efBox').classList.toggle('hidden', f.tipo.value !== 'dinero'); b.querySelector('#zPick').classList.toggle('hidden', f.alcz.value !== 'algunas'); };
+    f.onchange = sync; sync();
+    b.querySelector('#zpq').oninput = e => b.querySelectorAll('.zpick .exo').forEach(l => { l.style.display = l.textContent.toLowerCase().includes(e.target.value.toLowerCase()) ? '' : 'none'; });
+    b.querySelector('#xc').onclick = closeModal;
+    f.onsubmit = async e => {
+      e.preventDefault();
+      const zz = [...f.querySelectorAll('[name=zz]:checked')].map(i => Number(i.value));
+      if (f.alcz.value === 'algunas' && !zz.length) return toast('Elige al menos una zona');
+      const body = { nombre: f.nombre.value, tipo: f.tipo.value, efecto: f.tipo.value === 'dinero' ? f.efecto.value : 'informativo', ayuda: f.ayuda.value, obligatorio: f.obligatorio.checked,
+        zonas: f.alcz.value === 'algunas' ? zz : null, orden: isNew ? c.extras.length : x.orden, sede_id: isNew ? (f.sedex ? (f.sedex.value ? Number(f.sedex.value) : null) : sd.id) : x.sede_id };
+      try {
+        const r = await api(isNew ? 'POST' : 'PUT', '/api/admin/liq/campos-extra' + (isNew ? '' : '/' + x.id), body);
+        if (isNew) c.extras.push(r); else Object.assign(x, r);
+        closeModal(); toast(isNew ? 'Campo creado' : 'Campo guardado'); if (FORM.redraw) FORM.redraw();
+      } catch (er) { toast(er.message); }
     };
-    drawZ(); $('zq').oninput = e => drawZ(e.target.value);
+  }
+
+  // ---------- Zonas ----------
+  function cfgZonas(c, sd, box) {
+    const sup = A.meta().usuario.super_admin;
+    let q = '', filtro = 'activas';
+    box.innerHTML = `<div class="cfgh"><h2>🗺 Zonas de ${esc(sd.nombre)}</h2><p>El <b>mínimo</b> son los paquetes que cubre el día; desde el siguiente se paga extra. Cambia el número con − y +, se guarda solo. En <b>Campos</b> puedes hacer que una zona pida algo distinto a la sede.</p></div>
+      <div class="ltools"><input type="search" id="zq" placeholder="Buscar zona…"><div class="seg2" id="zf">${[['activas', 'Activas'], ['propios', 'Con campos propios'], ['inactivas', 'Inactivas']].map(([k, t]) => `<button data-zf="${k}" class="${k === filtro ? 'on' : ''}">${t}</button>`).join('')}</div><span class="grow"></span><button class="btn sm" id="zNew">＋ Nueva zona</button></div>
+      <div class="zgrid" id="zg"></div>`;
+    const resumenCampos = z => {
+      if (!z.campos) return '<span class="zc same">Igual que la sede</span>';
+      const off = STD.flatMap(g => g.items).filter(([k]) => z.campos[k] === false).map(([, t]) => t), on = STD.flatMap(g => g.items).filter(([k]) => z.campos[k] === true && !sd.campos[k]).map(([, t]) => t);
+      return `<span class="zc own" title="${esc([...off.map(t => 'Sin ' + t), ...on.map(t => 'Con ' + t)].join(', '))}">✎ ${off.length + on.length + (z.campos.operadores ? 1 : 0)} ajuste${off.length + on.length + (z.campos.operadores ? 1 : 0) === 1 ? '' : 's'}</span>`;
+    };
+    const draw = () => {
+      const list = c.zonas.filter(z => (!z.sede_id || z.sede_id === sd.id) && (!q || z.nombre.toLowerCase().includes(q))
+        && (filtro === 'activas' ? z.active : filtro === 'inactivas' ? !z.active : z.active && z.campos));
+      const extrasDe = z => c.extras.filter(x => x.zonas && x.zonas.includes(z.id)).length;
+      $('zg').innerHTML = list.map(z => {
+        const puede = z.sede_id ? true : sup;
+        return `<article class="zcard ${z.active ? '' : 'off'}" data-zid="${z.id}">
+          <header><h3 title="${esc(z.nombre)}">${esc(z.nombre)}</h3><span class="zs">${z.sede_id ? 'Solo esta sede' : 'Todas las sedes'}</span></header>
+          <div class="zmin"><button class="ib big" data-mm="-1" ${puede ? '' : 'disabled'} aria-label="Menos">−</button><div><input type="number" min="0" max="500" value="${z.paqueteo_minimo}" data-min ${puede ? '' : 'disabled'} aria-label="Mínimo de paquetes"><small>paquetes mínimo</small></div><button class="ib big" data-mm="1" ${puede ? '' : 'disabled'} aria-label="Más">+</button></div>
+          <footer>${resumenCampos(z)}${extrasDe(z) ? `<span class="zc own">✨ ${extrasDe(z)} propio${extrasDe(z) === 1 ? '' : 's'}</span>` : ''}<span class="grow"></span>
+            <button class="btn sm sec" data-zc ${puede ? '' : 'disabled title="Solo el administrador general"'}>📝 Campos</button><button class="ib" data-zm title="Más opciones" ${puede ? '' : 'disabled'}>⋯</button></footer>
+          ${puede ? '' : '<div class="zlock" title="Zona compartida: solo el administrador general la cambia">🔒</div>'}
+        </article>`;
+      }).join('') || '<div class="empty">No hay zonas con este filtro.</div>';
+      $('zg').querySelectorAll('.zcard').forEach(card => {
+        const z = c.zonas.find(x => String(x.id) === card.dataset.zid), inp = card.querySelector('[data-min]');
+        let t = null;
+        const guardar = v => {
+          v = Math.max(0, Math.min(500, Math.round(Number(v) || 0))); inp.value = v;
+          clearTimeout(t); card.classList.add('saving');
+          t = setTimeout(async () => {
+            try { const r = await api('PUT', '/api/admin/liq/zonas/' + z.id, { paqueteo_minimo: v }); z.paqueteo_minimo = v; card.classList.remove('saving'); card.classList.add('saved'); setTimeout(() => card.classList.remove('saved'), 1200); toast(`${z.nombre}: mínimo ${v}${r.aplicadas ? ` · ${r.aplicadas} liquidaciones abiertas actualizadas` : ''}`, 2200); }
+            catch (e) { card.classList.remove('saving'); toast(e.message); inp.value = z.paqueteo_minimo; }
+          }, 700);
+        };
+        card.querySelectorAll('[data-mm]').forEach(bt => bt.onclick = () => guardar(Number(inp.value) + Number(bt.dataset.mm)));
+        inp.onchange = () => guardar(inp.value);
+        card.querySelector('[data-zc]').onclick = () => zonaCampos(z, sd, c, draw);
+        card.querySelector('[data-zm]').onclick = () => editZona(z, sd);
+      });
+    };
+    draw();
+    $('zq').oninput = e => { q = e.target.value.toLowerCase(); draw(); };
+    box.querySelectorAll('[data-zf]').forEach(b => b.onclick = () => { filtro = b.dataset.zf; box.querySelectorAll('[data-zf]').forEach(x => x.classList.toggle('on', x === b)); draw(); });
     $('zNew').onclick = () => editZona(null, sd);
-    main.querySelectorAll('[data-opx]').forEach(bt => bt.onclick = () => editOp(c.operadores.find(o => String(o.id) === bt.dataset.opx)));
-    if ($('opNew')) $('opNew').onclick = () => editOp(null);
+  }
+  /** Ajustes de campos de una zona: cada campo puede ser "como la sede", "sí" o "no". */
+  function zonaCampos(z, sd, c, after) {
+    const cur = z.campos || {}, activos = c.operadores.filter(o => o.active);
+    const sedeOps = sd.campos.operadores || activos.map(o => o.id);
+    const tri = (k, t) => { const v = cur[k] === true ? 'si' : cur[k] === false ? 'no' : 'sede'; const base = sd.campos[k];
+      return `<div class="tri"><span><b>${t}</b><small>En la sede: ${base ? 'se pide' : 'no se pide'}</small></span><div class="seg2" data-tri="${k}">${[['sede', 'Como la sede'], ['si', 'Pedir'], ['no', 'No pedir']].map(([o, l]) => `<button type="button" data-v="${o}" class="${v === o ? 'on' : ''}">${l}</button>`).join('')}</div></div>`; };
+    const zx = c.extras.filter(x => (x.sede_id === sd.id || !x.sede_id) && (!x.zonas || x.zonas.includes(z.id)));
+    const b = modal(`<h2>📝 Campos en ${esc(z.nombre)}</h2>
+      <p class="muted small" style="margin-top:-6px">Lo que pongas aquí manda sobre lo de la sede${z.sede_id ? '' : '. Esta zona es de todas las sedes: el ajuste aplica en todas'}.</p>
+      ${STD.map(g => `<h3 class="sec-t">${g.g}</h3>${g.items.filter(([, , , fijo]) => !fijo).map(([k, t]) => tri(k, t)).join('')}`).join('')}
+      <h3 class="sec-t">Operadores</h3>
+      <div class="efs"><label class="exo"><input type="radio" name="zops" value="sede" ${!cur.operadores ? 'checked' : ''}><span>Los de la sede</span></label><label class="exo"><input type="radio" name="zops" value="propios" ${cur.operadores ? 'checked' : ''}><span>Solo estos:</span></label></div>
+      <div class="optog" id="zopl" style="margin-top:6px">${activos.map(o => `<label class="tog"><input type="checkbox" value="${o.id}" ${(cur.operadores || sedeOps).includes(o.id) ? 'checked' : ''}><span>${esc(o.nombre)}</span></label>`).join('')}</div>
+      <h3 class="sec-t">Campos propios en esta zona</h3>
+      ${zx.length ? `<ul class="list small">${zx.map(x => `<li><span>${TIPO_TXT[x.tipo][0]} ${esc(x.nombre)}</span><span class="muted">${x.zonas ? 'Solo algunas zonas' : 'Todas las zonas'}</span></li>`).join('')}</ul>` : '<p class="muted small">Ninguno. Créalos en <b>Formulario → Campos propios</b> y elige “Solo algunas zonas”.</p>'}
+      <div class="actions"><button type="button" class="btn sm sec" id="zcR" ${z.campos ? '' : 'disabled'}>↺ Dejar igual que la sede</button><span class="grow" style="flex:1"></span><button type="button" class="btn sec" id="zcC">Cancelar</button><button type="button" class="btn" id="zcOk">Guardar</button></div>`);
+    b.querySelectorAll('[data-tri]').forEach(seg => seg.querySelectorAll('button').forEach(bt => bt.onclick = () => seg.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === bt))));
+    const syncOps = () => b.querySelector('#zopl').classList.toggle('dim', b.querySelector('[name=zops]:checked').value === 'sede');
+    b.querySelectorAll('[name=zops]').forEach(r => r.onchange = syncOps); syncOps();
+    b.querySelector('#zcC').onclick = closeModal;
+    const save = async campos => {
+      try { await api('PUT', '/api/admin/liq/zonas/' + z.id, { campos }); z.campos = campos && Object.keys(campos).length ? campos : null; closeModal(); toast('Campos de la zona guardados'); after(); } catch (e) { toast(e.message); }
+    };
+    b.querySelector('#zcR').onclick = () => save(null);
+    b.querySelector('#zcOk').onclick = () => {
+      const campos = {};
+      b.querySelectorAll('[data-tri]').forEach(seg => { const v = seg.querySelector('.on').dataset.v; if (v !== 'sede') campos[seg.dataset.tri] = v === 'si'; });
+      if (b.querySelector('[name=zops]:checked').value === 'propios') {
+        const ops = [...b.querySelectorAll('#zopl input:checked')].map(i => Number(i.value));
+        if (!ops.length) return toast('Elige al menos un operador');
+        campos.operadores = ops;
+      }
+      save(Object.keys(campos).length ? campos : null);
+    };
   }
   function editZona(z, sd) {
     const isNew = !z, sup = A.meta().usuario.super_admin;
     if (!isNew && !z.sede_id && !sup) return toast('Esta zona es de todas las sedes: solo el administrador general la cambia.', 4000);
-    const b = modal(`<h2>${isNew ? 'Nueva zona' : 'Editar zona'}</h2><form id="zf"><div class="fgrid">
+    const b = modal(`<h2>${isNew ? '＋ Nueva zona' : '⋯ ' + esc(z.nombre)}</h2><form id="zfm"><div class="fgrid">
       <label class="f"><span>Nombre</span><input type="text" name="nombre" required maxlength="80" value="${esc(z ? z.nombre : '')}" style="text-transform:uppercase"></label>
       <label class="f"><span>Mínimo de paquetes del día</span><input type="number" name="paqueteo_minimo" required min="0" max="500" value="${z ? z.paqueteo_minimo : 45}"></label>
-      ${isNew ? `<label class="f"><span>Alcance</span><select name="sede_id"><option value="${sd.id}">Solo ${esc(sd.nombre)}</option>${sup ? '<option value="">Todas las sedes</option>' : ''}</select></label>` : ''}
-      </div>${isNew ? '' : `<label style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="checkbox" name="active" ${z.active ? 'checked' : ''}> Activa</label>`}
+      ${isNew ? `<label class="f"><span>¿Para qué sedes?</span><select name="sede_id"><option value="${sd.id}">Solo ${esc(sd.nombre)}</option>${sup ? '<option value="">Todas las sedes</option>' : ''}</select></label>` : ''}
+      </div>${isNew ? '' : `<label class="frow" style="border:1px solid var(--line);border-radius:10px;padding:8px 12px"><span><b>Zona activa</b><small>Si se desactiva, ya no aparece para elegir</small></span><span class="sw"><input type="checkbox" name="active" ${z.active ? 'checked' : ''}><i></i></span></label>`}
       <div class="actions"><button type="button" class="btn sec" id="zc">Cancelar</button><button class="btn">Guardar</button></div></form>`);
     b.querySelector('#zc').onclick = closeModal;
-    b.querySelector('#zf').onsubmit = async e => {
+    b.querySelector('#zfm').onsubmit = async e => {
       e.preventDefault(); const x = A.formData(e.target);
       try {
         if (isNew) await api('POST', '/api/admin/liq/zonas', { nombre: x.nombre, paqueteo_minimo: Number(x.paqueteo_minimo), sede_id: x.sede_id ? Number(x.sede_id) : null });
         else { const r = await api('PUT', '/api/admin/liq/zonas/' + z.id, { nombre: x.nombre, paqueteo_minimo: Number(x.paqueteo_minimo), active: e.target.active.checked }); if (r.aplicadas) toast(`${r.aplicadas} liquidaciones abiertas tomaron el nuevo mínimo`, 4000); }
-        closeModal(); toast('Zona guardada'); config();
+        closeModal(); toast('Zona guardada'); S.cfgTab = 'zonas'; config();
       } catch (er) { toast(er.message); }
     };
   }
+
+  // ---------- Tarifas ----------
+  function cfgTarifas(c, sd, box) {
+    const sup = A.meta().usuario.super_admin, TK = Object.keys(c.tarifa_txt);
+    const ICON = { EXTRA_ESTANDAR: '📦', EXTRA_PRIORITARIO: '⚡', VEREDA: '🏡', EXTERNO_RUTA: '🤝', EXTERNO_PRIORITARIO: '🚀' };
+    box.innerHTML = `<div class="cfgh"><h2>💲 Tarifas</h2><p>Lo que se paga por cada paquete extra, vereda o apoyo externo. Son iguales para todas las sedes. Un cambio rige desde la fecha que elijas: las liquidaciones aprobadas nunca cambian.</p></div>
+      <div class="tgrid">${TK.map(k => { const hist = c.tarifas.filter(t => t.codigo === k); const desde = (hist.find(t => t.vigente_desde <= A.meta().hoy.date) || {}).vigente_desde; const futura = hist.find(t => t.vigente_desde > A.meta().hoy.date); return `
+        <article class="tcard"><span class="ti">${ICON[k]}</span><h3>${esc(c.tarifa_txt[k])}</h3><div class="tv">${pesos(c.tarifas_vigentes[c.tarifa_key[k]])}</div>
+          <small class="muted">${desde ? 'Desde el ' + fF(desde) : ''}</small>${futura ? `<div class="pill p-warn" style="margin-top:6px">${pesos(futura.valor)} desde el ${fF(futura.vigente_desde)}</div>` : ''}
+          ${sup ? `<button class="btn sm sec" data-tk="${k}">Cambiar</button>` : ''}
+          ${hist.length > 1 ? `<details><summary class="small">Historial (${hist.length})</summary><ul class="list small">${hist.map(t => `<li><span>${pesos(t.valor)}</span><span class="muted">${fF(t.vigente_desde)}${t.autor ? ' · ' + esc(t.autor.split(' ')[0]) : ''}</span></li>`).join('')}</ul></details>` : ''}
+        </article>`; }).join('')}</div>
+      ${sup ? '' : '<p class="small muted">Solo el administrador general cambia tarifas.</p>'}`;
+    box.querySelectorAll('[data-tk]').forEach(bt => bt.onclick = () => {
+      const k = bt.dataset.tk;
+      const b = modal(`<h2>${ICON[k]} ${esc(c.tarifa_txt[k])}</h2><form id="tfm"><div class="fgrid">
+        <label class="f"><span>Valor actual</span><input type="text" value="${pesos(c.tarifas_vigentes[c.tarifa_key[k]])}" disabled></label>
+        <label class="f"><span>Nuevo valor</span><input type="text" inputmode="numeric" name="valor" required autofocus></label>
+        <label class="f"><span>Rige desde</span><input type="date" name="vigente_desde" value="${A.meta().hoy.date}" required></label></div>
+        <p class="small muted">Las liquidaciones abiertas desde esa fecha se recalculan con el nuevo valor. Las aprobadas no cambian.</p>
+        <div class="actions"><button type="button" class="btn sec" id="tc">Cancelar</button><button class="btn">Guardar tarifa</button></div></form>`);
+      const v = b.querySelector('[name=valor]'); v.oninput = () => { const n = parseNum(v.value); if (!isNaN(n) && n >= 1000) v.value = miles(n); };
+      b.querySelector('#tc').onclick = closeModal;
+      b.querySelector('#tfm').onsubmit = async e => {
+        e.preventDefault(); const val = parseNum(v.value);
+        if (isNaN(val)) return toast('Escribe un valor válido');
+        try { const r = await api('POST', '/api/admin/liq/tarifas', { codigo: k, valor: val, vigente_desde: e.target.vigente_desde.value }); closeModal(); toast(`Tarifa guardada${r.recalculadas ? ` · ${r.recalculadas} recalculadas` : ''}`, 3500); S.cfgTab = 'tarifas'; config(); } catch (er) { toast(er.message); }
+      };
+    });
+  }
+
+  // ---------- Operadores ----------
+  function cfgOps(c, sd, box) {
+    const sup = A.meta().usuario.super_admin;
+    box.innerHTML = `<div class="cfgh"><h2>🏭 Operadores</h2><p>Las empresas para las que se entregan paquetes. Cada una define si se cobra dinero, si lleva devueltos/dobles/dejados y si tiene veredas. Qué operadores usa cada sede se elige en <b>Formulario</b>.</p></div>
+      <div class="ogrid">${c.operadores.map(o => `<article class="ocard ${o.active ? '' : 'off'}"><header><h3>${esc(o.nombre)}</h3><code>${esc(o.codigo)}</code></header>
+        <ul class="caps"><li class="${o.maneja_recaudo ? 'y' : 'n'}">${o.maneja_recaudo ? '✔' : '✖'} Cobra dinero</li><li class="${o.maneja_desglose ? 'y' : 'n'}">${o.maneja_desglose ? '✔' : '✖'} Devueltos / dobles / oficina</li><li class="${o.maneja_veredas ? 'y' : 'n'}">${o.maneja_veredas ? '✔' : '✖'} Veredas</li></ul>
+        ${o.active ? '' : '<span class="pill p-na">Inactivo</span>'}${sup ? `<button class="btn sm sec" data-opx="${o.id}">✏️ Editar</button>` : ''}</article>`).join('')}
+        ${sup ? '<button class="ocard add" id="opNew"><span>＋</span>Nuevo operador</button>' : ''}</div>`;
+    box.querySelectorAll('[data-opx]').forEach(bt => bt.onclick = () => editOp(c.operadores.find(o => String(o.id) === bt.dataset.opx)));
+    if ($('opNew')) $('opNew').onclick = () => editOp(null);
+  }
   function editOp(o) {
     const isNew = !o; o = o || { maneja_recaudo: true, maneja_desglose: true, maneja_veredas: false, active: true, orden: 9 };
-    const ck = (k, t) => `<label style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="checkbox" name="${k}" ${o[k] ? 'checked' : ''}> ${t}</label>`;
-    const b = modal(`<h2>${isNew ? 'Nuevo operador' : 'Editar · ' + esc(o.nombre)}</h2><form id="of"><div class="fgrid">
-      <label class="f"><span>Código (para el Excel)</span><input type="text" name="codigo" required maxlength="30" value="${esc(o.codigo || '')}" style="text-transform:uppercase"></label>
+    const ck = (k, t, h) => `<label class="frow" style="border:1px solid var(--line);border-radius:10px;padding:8px 12px;margin-bottom:6px"><span><b>${t}</b><small>${h}</small></span><span class="sw"><input type="checkbox" name="${k}" ${o[k] ? 'checked' : ''}><i></i></span></label>`;
+    const b = modal(`<h2>${isNew ? '＋ Nuevo operador' : '✏️ ' + esc(o.nombre)}</h2><form id="of"><div class="fgrid">
       <label class="f"><span>Nombre</span><input type="text" name="nombre" required maxlength="60" value="${esc(o.nombre || '')}"></label>
+      <label class="f"><span>Código (para el Excel)</span><input type="text" name="codigo" required maxlength="30" value="${esc(o.codigo || '')}" style="text-transform:uppercase"></label>
       <label class="f"><span>Orden</span><input type="number" name="orden" value="${o.orden}"></label></div>
-      ${ck('maneja_recaudo', 'Se cobra dinero (domicilios, cuotas, transferencias)')}${ck('maneja_desglose', 'Lleva devueltos, dobles y dejados en oficina')}${ck('maneja_veredas', 'Tiene entregas en vereda')}${isNew ? '' : ck('active', 'Activo')}
+      ${ck('maneja_recaudo', 'Cobra dinero', 'Domicilios, cuotas y transferencias')}${ck('maneja_desglose', 'Devueltos, dobles y dejados', 'Desglose de la planilla')}${ck('maneja_veredas', 'Veredas', 'Entregas en vereda pagadas aparte')}${isNew ? '' : ck('active', 'Activo', 'Si se apaga, deja de pedirse en todas las sedes')}
       <div class="actions"><button type="button" class="btn sec" id="oc">Cancelar</button><button class="btn">Guardar</button></div></form>`);
     b.querySelector('#oc').onclick = closeModal;
     b.querySelector('#of').onsubmit = async e => {
       e.preventDefault(); const f = e.target;
       const body = { codigo: f.codigo.value, nombre: f.nombre.value, orden: Number(f.orden.value) || 0, maneja_recaudo: f.maneja_recaudo.checked, maneja_desglose: f.maneja_desglose.checked, maneja_veredas: f.maneja_veredas.checked, active: isNew ? true : f.active.checked };
-      try { await api(isNew ? 'POST' : 'PUT', '/api/admin/liq/operadores' + (isNew ? '' : '/' + o.id), body); closeModal(); toast('Operador guardado'); config(); } catch (er) { toast(er.message); }
+      try { await api(isNew ? 'POST' : 'PUT', '/api/admin/liq/operadores' + (isNew ? '' : '/' + o.id), body); closeModal(); toast('Operador guardado'); S.cfgTab = 'ops'; config(); } catch (er) { toast(er.message); }
     };
+  }
+
+  // ---------- Horario ----------
+  function cfgHora(c, sd, box) {
+    const sup = A.meta().usuario.super_admin;
+    box.innerHTML = `<div class="cfgh"><h2>⏰ Hora de corte</h2><p>Si el mensajero envía la liquidación después de esta hora, queda marcada como <b>tarde</b> (sale en la hoja, en el informe y en el seguimiento). Aplica a todas las sedes.</p></div>
+      <div class="card hcard"><div class="hbig"><input type="time" id="hc" value="${c.hora_corte}" ${sup ? '' : 'disabled'}><span>Hoy: enviadas después de las <b id="hcTxt">${h12(c.hora_corte)}</b> son tarde.</span></div>
+      ${sup ? '' : '<p class="small muted">Solo el administrador general la cambia.</p>'}</div>`;
+    if (sup) $('hc').onchange = async e => { try { await api('PUT', '/api/admin/liq/hora-corte', { hora_corte: e.target.value }); $('hcTxt').textContent = h12(e.target.value); toast('Hora de corte guardada'); } catch (er) { toast(er.message); } };
   }
 
   // Cerrar menús al hacer clic fuera; avisar si se sale con cambios sin guardar
   document.addEventListener('click', e => { if (!e.target.closest('.menu-wrap')) document.querySelectorAll('.menu').forEach(m => m.classList.add('hidden')); });
-  window.addEventListener('beforeunload', e => { if (G.pend.size) { e.preventDefault(); e.returnValue = ''; } });
+  window.addEventListener('beforeunload', e => { if (G.pend.size || FORM.dirty) { e.preventDefault(); e.returnValue = ''; } });
   window.LIQ_ADMIN = { render };
 })();

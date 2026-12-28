@@ -213,3 +213,8 @@ input.lqn.big{font-size:1.4rem;font-weight:800;text-align:center}
 .lqph.phimg{aspect-ratio:auto;height:150px}
 .lqph.miss{border-color:var(--bad);background:var(--badbg)}
 #liq input:disabled{background:#f6f8fb;color:var(--ink);-webkit-text-fill-color:var(--ink);opacity:1}
+.lqxf small{display:block;font-size:.78rem;margin-top:4px}.lqxf .xok{color:var(--ok);font-weight:700}.lqxf .xbad{color:var(--bad);font-weight:700}
+.lqyn{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.lqyn button{min-height:48px;border:1.5px solid #c9d2dc;border-radius:10px;background:#fff;font-weight:800;font-size:1rem;color:var(--muted)}
+.lqyn button.on[data-v=SI]{border-color:var(--ok);background:var(--okbg);color:var(--ok)}
+.lqyn button.on[data-v=NO]{border-color:var(--bad);background:var(--badbg);color:var(--bad)}

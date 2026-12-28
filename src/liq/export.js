@@ -25,16 +25,18 @@ async function datos(from, to, sedes) {
     WHERE l.fecha BETWEEN $1 AND $2 AND l.estado<>'ANULADA'${sedeSql('l.sede_id', sedes, p)}
     ORDER BY l.fecha, s.nombre, u.full_name, l.linea`, p);
   const ids = liqs.map(l => l.id);
-  const [{ rows: ops }, { rows: lineas }, { rows: trans }, { rows: ver }] = await Promise.all([
+  const [{ rows: ops }, { rows: lineas }, { rows: trans }, { rows: ver }, { rows: vx }] = await Promise.all([
     q(`SELECT * FROM liq_operadores WHERE active OR id IN (SELECT operador_id FROM liq_lineas WHERE liquidacion_id = ANY($1::bigint[])) ORDER BY orden, id`, [ids]),
     q(`SELECT * FROM liq_lineas WHERE liquidacion_id = ANY($1::bigint[])`, [ids]),
     q(`SELECT t.*, o.nombre AS operador FROM liq_transferencias t JOIN liq_operadores o ON o.id=t.operador_id WHERE liquidacion_id = ANY($1::bigint[]) ORDER BY t.id`, [ids]),
     q(`SELECT operador_id, liquidacion_id, count(*)::int AS n FROM liq_veredas WHERE liquidacion_id = ANY($1::bigint[]) GROUP BY 1,2`, [ids]),
+    q(`SELECT v.liquidacion_id, v.valor, c.id AS campo_id, c.nombre, c.tipo, c.orden FROM liq_valores_extra v JOIN liq_campos_extra c ON c.id=v.campo_id WHERE v.liquidacion_id = ANY($1::bigint[])`, [ids]),
   ]);
-  return { liqs, ops, lineas, trans, ver };
+  const extras = [...new Map(vx.sort((a, b) => a.orden - b.orden || a.campo_id - b.campo_id).map(x => [x.campo_id, { id: x.campo_id, nombre: x.nombre, tipo: x.tipo }])).values()];
+  return { liqs, ops, lineas, trans, ver, vx, extras };
 }
 
-function hojaLiquidaciones(wb, { liqs, ops, lineas, trans, ver }) {
+function hojaLiquidaciones(wb, { liqs, ops, lineas, trans, ver, vx = [], extras = [] }) {
   const ws = wb.addWorksheet('Liquidaciones', { views: [{ state: 'frozen', xSplit: 4, ySplit: 2 }] });
   const fijas = [['Fecha', 11], ['Sede', 16], ['Mensajero', 28], ['Línea', 6], ['Esquema', 16], ['Zona', 18], ['Mínimo', 8]];
   const porOp = o => [
@@ -43,7 +45,7 @@ function hojaLiquidaciones(wb, { liqs, ops, lineas, trans, ver }) {
     ...(o.maneja_veredas ? [['Veredas', 8]] : []),
   ];
   const finales = [['Gestionados', 11], ['Extras', 8], ['Tarifa', 10], ['Pago paquetes', 13], ['Pago veredas', 12], ['Otros pagos', 12], ['Total a pagar', 14],
-    ['Efectivo recaudado', 14], ['Neto a entregar', 14], ['Estado', 11], ['Semáforo', 10], ['Alertas', 50], ['Aprobó', 20]];
+    ['Efectivo recaudado', 14], ['Neto a entregar', 14], ['Estado', 11], ['Semáforo', 10], ['Alertas', 50], ['Aprobó', 20], ...extras.map(e => [e.nombre, 14])];
   const cols = [...fijas, ...ops.flatMap(porOp), ...finales];
   ws.columns = cols.map(([, width]) => ({ width }));
   // Fila 1: grupos; fila 2: títulos
@@ -81,7 +83,8 @@ function hojaLiquidaciones(wb, { liqs, ops, lineas, trans, ver }) {
     }
     vals.push(r.gestionadosTotales || 0, r.extrasAPagar || 0, r.tarifaAplicada || 0, r.pagoPaquetes || 0, r.pagoVeredas || 0, l.otros_pagos || 0, r.totalAPagar || 0,
       r.recaudoTotal || 0, r.efectivoNeto || 0, ESTADO[l.estado], l.semaforo === 'LIMPIA' ? 'Limpia' : l.semaforo === 'ROJA' ? 'Roja' : 'Amarilla',
-      [...(l.bloqueantes || []), ...(l.alertas || [])].map(a => a.mensaje).join(' | '), l.aprobo || '');
+      [...(l.bloqueantes || []), ...(l.alertas || [])].map(a => a.mensaje).join(' | '), l.aprobo || '',
+      ...extras.map(e => { const v = (vx.find(x => x.liquidacion_id === l.id && x.campo_id === e.id) || {}).valor; return v == null ? '' : ['numero', 'dinero'].includes(e.tipo) ? Number(v) : v === 'SI' ? 'Sí' : v === 'NO' ? 'No' : v; }));
     const row = ws.addRow(vals);
     row.getCell(1).numFmt = 'dd/mm/yyyy';
     for (const k of moneyCols) row.getCell(k).numFmt = MONEY;

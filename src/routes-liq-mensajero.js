@@ -39,7 +39,7 @@ function vista(l) {
   return {
     id: l.id, fecha: l.fecha, linea: l.linea, estado: l.estado, esquema: l.esquema, esquema_txt: S.ESQUEMAS[l.esquema].etiqueta,
     lleva_zona: S.ESQUEMAS[l.esquema].llevaZona, zona_id: l.zona_id, zona_nombre: l.zona_nombre, paqueteo_minimo: l.paqueteo_minimo,
-    otros_pagos: l.otros_pagos, nota: l.nota, foto_obligatoria: l.campos.foto_comprobante, zona_mensajero: l.campos.zona_mensajero, enviada_at: l.enviada_at, aprobada_at: l.aprobada_at,
+    otros_pagos: l.otros_pagos, nota: l.nota, extras: (l.extras || []).map(x => ({ id: x.id, nombre: x.nombre, tipo: x.tipo, efecto: x.efecto, obligatorio: x.obligatorio, ayuda: x.ayuda, valor: x.valor })), foto_obligatoria: l.campos.foto_comprobante, zona_mensajero: l.campos.zona_mensajero, enviada_at: l.enviada_at, aprobada_at: l.aprobada_at,
     operadores: l.operadores.map(o => ({
       ...o,
       transferencias: o.transferencias.map(t => ({ id: t.id, monto: t.monto, canal: t.canal, referencia: t.referencia, hora: t.hora, titular: t.titular, foto_id: t.foto_id, verificacion: t.verificacion, nota: t.nota })),
@@ -89,6 +89,7 @@ r.put('/:id', async (req, res) => {
   const x = await propia(req, res); if (!x) return;
   if (!editable(res, x)) return;
   await S.guardarLineas(Number(req.params.id), (req.body || {}).lineas, { userId: req.user.id, origen: 'mensajero' });
+  await S.guardarExtras(Number(req.params.id), (req.body || {}).extras, { userId: req.user.id, origen: 'mensajero' });
   const l = await S.recalcular(Number(req.params.id));
   res.json({ resultado: l.resultado, bloqueantes: l.bloqueantes });
 });
@@ -133,6 +134,7 @@ r.post('/:id/enviar', async (req, res) => {
   if (!editable(res, x)) return;
   const id = Number(req.params.id);
   if ((req.body || {}).lineas) await S.guardarLineas(id, req.body.lineas, { userId: req.user.id, origen: 'mensajero' });
+  if ((req.body || {}).extras) await S.guardarExtras(id, req.body.extras, { userId: req.user.id, origen: 'mensajero' });
   const l = await S.recalcular(id);
   if (l.bloqueantes.length) return res.status(400).json({ error: 'Corrige esto antes de enviar', bloqueantes: l.bloqueantes });
   const out = await S.transicion(id, 'enviar', { userId: req.user.id });

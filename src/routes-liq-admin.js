@@ -36,8 +36,10 @@ r.get('/config', async (req, res) => {
        FROM sedes s WHERE s.active${sedeSql('s.id', req.allowed, p)} ORDER BY s.nombre`, p),
   ]);
   sedes.forEach(x => { x.campos = S.camposSede(x.liq_campos); delete x.liq_campos; });
+  const px = [];
+  const { rows: extras } = await q(`SELECT * FROM liq_campos_extra WHERE active AND (sede_id IS NULL${req.allowed ? ' OR sede_id = ANY($1::int[])' : ' OR true'}) ORDER BY orden, id`, req.allowed ? [req.allowed] : px);
   res.json({
-    operadores, zonas, sedes, hora_corte: settings.liq_hora_corte,
+    operadores, zonas, sedes, extras, tipos_extra: S.TIPOS_EXTRA, campos_def: S.CAMPOS_DEF, hora_corte: settings.liq_hora_corte,
     tarifas_vigentes: await S.tarifasPara(T.today()), tarifas, tarifa_txt: S.TARIFA_TXT, tarifa_key: S.TARIFA_KEY,
     esquemas: Object.entries(S.ESQUEMAS).map(([k, v]) => ({ valor: k, ...v })), canales: S.CANALES,
   });
@@ -102,11 +104,26 @@ r.put('/zonas/:id', async (req, res) => {
   const { rows: [cur] } = await q(`SELECT * FROM liq_zonas WHERE id=$1`, [zid]);
   if (!cur || (cur.sede_id ? !canSede(req, cur.sede_id) : !req.user.super_admin)) return res.status(403).json({ error: 'No puedes editar esta zona' });
   const b = req.body || {};
-  const nombre = s(b.nombre, 80) || cur.nombre, min = Number(b.paqueteo_minimo);
+  const nombre = s(b.nombre, 80) || cur.nombre, min = b.paqueteo_minimo === undefined ? cur.paqueteo_minimo : Number(b.paqueteo_minimo);
+  // Ajustes de campos de la zona: null = igual a la sede; objeto con true/false por campo
+  let campos = cur.campos;
+  if (b.campos !== undefined) {
+    if (b.campos === null) campos = null;
+    else {
+      campos = {};
+      for (const k of Object.keys(S.CAMPOS_DEF)) if (k !== 'operadores' && k !== 'zona_mensajero' && typeof b.campos[k] === 'boolean') campos[k] = b.campos[k];
+      if (Array.isArray(b.campos.operadores) && b.campos.operadores.length) campos.operadores = b.campos.operadores.map(Number).filter(Boolean);
+      if (!Object.keys(campos).length) campos = null;
+    }
+  }
   if (!Number.isInteger(min) || min < 0 || min > 500) return res.status(400).json({ error: 'Mínimo de paquetes inválido' });
   try {
-    const { rows: [z] } = await q(`UPDATE liq_zonas SET nombre=$2, paqueteo_minimo=$3, active=$4, updated_at=now() WHERE id=$1 RETURNING *`,
-      [zid, nombre.toUpperCase(), min, b.active !== false]);
+    const { rows: [z] } = await q(`UPDATE liq_zonas SET nombre=$2, paqueteo_minimo=$3, active=$4, campos=$5, updated_at=now() WHERE id=$1 RETURNING *`,
+      [zid, nombre.toUpperCase(), min, b.active === undefined ? cur.active : b.active !== false, campos ? JSON.stringify(campos) : null]);
+    if (b.campos !== undefined) {
+      const { rows } = await q(`SELECT id FROM liquidaciones WHERE zona_id=$1 AND estado IN ('EN_DILIGENCIAMIENTO','ENVIADA','OBSERVADA')`, [zid]);
+      for (const x of rows) await S.recalcular(x.id);
+    }
     let aplicadas = 0;
     if (min !== cur.paqueteo_minimo && b.aplicar_abiertas !== false) {
       const { rows } = await q(`UPDATE liquidaciones SET paqueteo_minimo=$2, zona_nombre=$3, updated_at=now()
@@ -117,6 +134,47 @@ r.put('/zonas/:id', async (req, res) => {
     audit(req.user.id, 'liq_zona_editada', { id: zid, antes: cur.paqueteo_minimo, despues: min, aplicadas });
     res.json({ ...z, aplicadas });
   } catch (e) { if (e.code === '23505') return res.status(409).json({ error: 'Ya existe esa zona' }); throw e; }
+});
+
+// ---------- Campos personalizados ----------
+function extraPayload(b) {
+  return {
+    nombre: s(b.nombre, 60), tipo: S.TIPOS_EXTRA.includes(b.tipo) ? b.tipo : 'numero',
+    efecto: b.tipo === 'dinero' && S.EFECTOS.includes(b.efecto) ? b.efecto : 'informativo',
+    obligatorio: !!b.obligatorio, ayuda: s(b.ayuda, 160),
+    zonas: Array.isArray(b.zonas) && b.zonas.length ? b.zonas.map(Number).filter(Boolean) : null,
+    orden: Number.isInteger(Number(b.orden)) ? Number(b.orden) : 0, sede_id: id(b.sede_id),
+  };
+}
+const puedeExtra = (req, sedeId) => (sedeId ? canSede(req, sedeId) : !!req.user.super_admin);
+r.post('/campos-extra', async (req, res) => {
+  const p = extraPayload(req.body || {});
+  if (!p.nombre) return res.status(400).json({ error: 'Escribe el nombre del campo' });
+  if (!puedeExtra(req, p.sede_id)) return res.status(403).json({ error: p.sede_id ? 'No tienes acceso a esa sede' : 'Solo el administrador general crea campos para todas las sedes' });
+  const { rows: [x] } = await q(`INSERT INTO liq_campos_extra (sede_id, nombre, tipo, efecto, obligatorio, ayuda, zonas, orden) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+    [p.sede_id, p.nombre, p.tipo, p.efecto, p.obligatorio, p.ayuda, p.zonas, p.orden]);
+  audit(req.user.id, 'liq_campo_creado', x);
+  res.status(201).json(x);
+});
+r.put('/campos-extra/:id', async (req, res) => {
+  const { rows: [cur] } = await q(`SELECT * FROM liq_campos_extra WHERE id=$1`, [id(req.params.id)]);
+  if (!cur || !puedeExtra(req, cur.sede_id)) return res.status(404).json({ error: 'Campo no encontrado' });
+  const p = extraPayload({ ...cur, ...(req.body || {}), sede_id: cur.sede_id });
+  if (!p.nombre) return res.status(400).json({ error: 'Escribe el nombre del campo' });
+  const { rows: [x] } = await q(`UPDATE liq_campos_extra SET nombre=$2, tipo=$3, efecto=$4, obligatorio=$5, ayuda=$6, zonas=$7, orden=$8, active=$9 WHERE id=$1 RETURNING *`,
+    [cur.id, p.nombre, p.tipo, p.efecto, p.obligatorio, p.ayuda, p.zonas, p.orden, (req.body || {}).active !== false]);
+  const { rows } = await q(`SELECT id FROM liquidaciones WHERE estado IN ('EN_DILIGENCIAMIENTO','ENVIADA','OBSERVADA') AND ($1::int IS NULL OR sede_id=$1) AND fecha >= $2`, [cur.sede_id, T.addDays(T.today(), -7)]);
+  for (const l of rows) await S.recalcular(l.id);
+  audit(req.user.id, 'liq_campo_editado', x);
+  res.json(x);
+});
+r.delete('/campos-extra/:id', async (req, res) => {
+  const { rows: [cur] } = await q(`SELECT * FROM liq_campos_extra WHERE id=$1`, [id(req.params.id)]);
+  if (!cur || !puedeExtra(req, cur.sede_id)) return res.status(404).json({ error: 'Campo no encontrado' });
+  // Se desactiva (no se borra) para conservar lo que ya se llenó
+  await q(`UPDATE liq_campos_extra SET active=false WHERE id=$1`, [cur.id]);
+  audit(req.user.id, 'liq_campo_quitado', { id: cur.id, nombre: cur.nombre });
+  res.json({ ok: true });
 });
 
 r.post('/tarifas', superOnly, async (req, res) => {
@@ -303,6 +361,7 @@ async function abierta(req, res) {
 r.put('/:id/lineas', async (req, res) => {
   const x = await abierta(req, res); if (!x) return;
   await S.guardarLineas(x.id, (req.body || {}).lineas, { userId: req.user.id, origen: 'admin' });
+  await S.guardarExtras(x.id, (req.body || {}).extras, { userId: req.user.id, origen: 'admin' });
   const l = await S.recalcular(x.id, { conAlertas: x.estado !== 'EN_DILIGENCIAMIENTO' });
   res.json({ ok: true, resultado: l.resultado, semaforo: l.semaforo, alertas: l.alertas, bloqueantes: l.bloqueantes, estado: l.estado });
 });

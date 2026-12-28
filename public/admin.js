@@ -25,7 +25,11 @@
   const pct = v => v == null ? '—' : `${v}%`;
   const wa = tel => { const d = String(tel || '').replace(/\D/g, ''); return d.length === 10 ? `https://wa.me/57${d}` : d.length > 10 ? `https://wa.me/${d}` : null; };
   function toast(msg, ms = 3000) {
-    const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t);
+    const prev = [...document.querySelectorAll('.toast')];
+    if (prev.length > 2) prev[0].remove();
+    const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg;
+    t.style.bottom = (90 + document.querySelectorAll('.toast').length * 52) + 'px';
+    document.body.appendChild(t);
     setTimeout(() => t.remove(), ms);
   }
   async function api(method, url, body) {
@@ -159,7 +163,7 @@
   let liqScript = null;
   function liquidacion(view) {
     if (!liqScript) liqScript = new Promise((res, rej) => {
-      const sc = document.createElement('script'); sc.src = '/liq-admin.js?v=9';
+      const sc = document.createElement('script'); sc.src = '/liq-admin.js?v=10';
       sc.onload = res; sc.onerror = () => { liqScript = null; rej(new Error('No se pudo cargar el módulo de liquidación')); };
       document.body.appendChild(sc);
     });

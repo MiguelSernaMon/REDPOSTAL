@@ -55,7 +55,12 @@ En el panel, un **interruptor arriba** (🛵 Inspección / 💰 Liquidación) ca
 - **🗓 Historial**: cada día con su estado (cerrado, faltan, por revisar), avance de aprobación y totales; clic para abrir la hoja de ese día; web o Excel por día y por rango.
 - **📊 Informe**: KPIs de dinero (efectivo a recibir, pagos, transferencias), operación (paquetes, extras, veredas), cumplimiento (llenadas vs. esperadas, a tiempo, sin llenar, excusas, por liquidador, alertas, rechazos), gráfica día a día, por operador, por canal, por mensajero y alertas más frecuentes. Exportable como web/PDF o Excel.
 - **👤 Seguimiento**: cumplimiento de cada mensajero, días sin llenar (avisa rachas), tarde, alertas y dinero; calendario por mensajero para poner excusas o abrir cualquier día.
-- **⚙️ Configuración por sede**: quién la llena (mensajeros desde el celular o solo el liquidador), **qué campos se piden** (operadores de la sede, devueltos, dobles, dejados, domicilios, cuotas, transferencias, veredas), si la foto del comprobante es obligatoria y si el mensajero elige su zona. Además zonas con su mínimo, tarifas con fecha de vigencia (las aprobadas nunca cambian), operadores y hora de corte.
+- **⚙️ Configuración** en secciones simples:
+  - **Sedes**: tarjeta por sede con su interruptor “la llenan los mensajeros / la llena el liquidador” y un resumen de su formulario.
+  - **Formulario**: qué se pide en cada sede (operadores, devueltos, dobles, dejados, domicilios, cuotas, transferencias, foto obligatoria, veredas, si el mensajero elige zona), con **vista previa del celular** en vivo y barra de “guardar cambios”.
+  - **Campos propios**: crea los tuyos (número, dinero, texto o sí/no), obligatorios o no, para todas las zonas o solo algunas; los de dinero pueden **sumar o restar a lo que se le paga** (ej. peajes suma, préstamo resta). Salen en el celular, en la hoja, en el panel lateral, en el historial y en el Excel.
+  - **Zonas**: tarjetas con el mínimo de paquetes y botones − / + que guardan solos; cada zona puede pedir campos distintos a su sede (“como la sede / pedir / no pedir” y sus propios operadores).
+  - **Tarifas**, **Operadores** y **Horario** (hora de corte) en tarjetas.
 
 **Mensajero**: si su sede la tiene encendida, ve 💰 Liquidación junto a la inspección, solo con los campos de su sede; autoguardado, funciona sin señal y muestra en vivo cuánto le pagan y cuánto entrega.
 

@@ -30,10 +30,56 @@ function camposSede(raw) {
   if (!Array.isArray(c.operadores)) c.operadores = null;
   return c;
 }
-async function camposDe(sedeId) {
-  if (!sedeId) return camposSede(null);
-  const { rows: [x] } = await q(`SELECT liq_campos FROM sedes WHERE id=$1`, [sedeId]);
-  return camposSede(x && x.liq_campos);
+/** Campos de la sede, con los ajustes de la zona encima (la zona puede apagar o prender campos y limitar operadores). */
+function mezclarZona(base, zonaCampos) {
+  if (!zonaCampos) return base;
+  const c = { ...base };
+  for (const k of Object.keys(CAMPOS_DEF)) if (k !== 'operadores' && typeof zonaCampos[k] === 'boolean') c[k] = zonaCampos[k];
+  if (Array.isArray(zonaCampos.operadores)) c.operadores = zonaCampos.operadores;
+  return c;
+}
+async function camposDe(sedeId, zonaId) {
+  let c = camposSede(null);
+  if (sedeId) { const { rows: [x] } = await q(`SELECT liq_campos FROM sedes WHERE id=$1`, [sedeId]); c = camposSede(x && x.liq_campos); }
+  if (zonaId) { const { rows: [z] } = await q(`SELECT campos FROM liq_zonas WHERE id=$1`, [zonaId]); c = mezclarZona(c, z && z.campos); }
+  return c;
+}
+
+// ---------- Campos personalizados ----------
+const TIPOS_EXTRA = ['numero', 'dinero', 'texto', 'sino'];
+const EFECTOS = ['informativo', 'suma_pago', 'resta_pago'];
+/** Campos personalizados que aplican a una sede y zona. */
+async function extrasPara(sedeId, zonaId) {
+  const { rows } = await q(`
+    SELECT id, nombre, tipo, efecto, obligatorio, ayuda, zonas, sede_id, orden FROM liq_campos_extra
+    WHERE active AND (sede_id IS NULL OR sede_id=$1) AND (zonas IS NULL OR $2::int = ANY(zonas))
+    ORDER BY orden, id`, [sedeId || 0, zonaId || 0]);
+  return rows;
+}
+const valorNum = v => { const n = parseInt(String(v == null ? '' : v).replace(/\D/g, ''), 10); return Number.isFinite(n) ? n : 0; };
+/** Ajuste al pago por campos personalizados de dinero (suman o restan a "le pagamos"). */
+const ajusteExtras = l => (l.extras || []).reduce((a, x) => a + (x.tipo === 'dinero' && x.efecto !== 'informativo' ? (x.efecto === 'suma_pago' ? 1 : -1) * valorNum(x.valor) : 0), 0);
+function normExtra(c, v) {
+  if (v == null || v === '') return null;
+  if (c.tipo === 'numero') return String(Math.min(valorNum(v), 100000));
+  if (c.tipo === 'dinero') return String(Math.min(valorNum(v), 100000000));
+  if (c.tipo === 'sino') return ['SI', 'SÍ', 'TRUE', '1'].includes(String(v).toUpperCase()) ? 'SI' : String(v).toUpperCase() === 'NO' || v === false || v === '0' ? 'NO' : null;
+  return String(v).trim().slice(0, 200) || null;
+}
+/** Guarda valores de campos personalizados ({campo_id: valor}); solo los que aplican a esa liquidación. */
+async function guardarExtras(id, valores, quien = {}) {
+  if (!valores || typeof valores !== 'object') return;
+  const { rows: [l] } = await q(`SELECT sede_id, zona_id FROM liquidaciones WHERE id=$1`, [id]);
+  const campos = await extrasPara(l.sede_id, l.zona_id);
+  const { rows: act } = await q(`SELECT campo_id, valor FROM liq_valores_extra WHERE liquidacion_id=$1`, [id]);
+  for (const [k, v] of Object.entries(valores)) {
+    const c = campos.find(x => x.id === Number(k)); if (!c) continue;
+    const nuevo = normExtra(c, v), antes = (act.find(a => a.campo_id === c.id) || {}).valor ?? null;
+    if (nuevo === antes) continue;
+    if (nuevo == null) await q(`DELETE FROM liq_valores_extra WHERE liquidacion_id=$1 AND campo_id=$2`, [id, c.id]);
+    else await q(`INSERT INTO liq_valores_extra (liquidacion_id, campo_id, valor) VALUES ($1,$2,$3) ON CONFLICT (liquidacion_id, campo_id) DO UPDATE SET valor=$3`, [id, c.id, nuevo]);
+    await logCambio(id, { campo: c.nombre, antes, despues: nuevo, ...quien });
+  }
 }
 /** Qué campos aplica a un operador en una sede: lo que el operador maneja y la sede pide. */
 function opCampos(o, c) {
@@ -68,7 +114,9 @@ async function cargar(id) {
     FROM liquidaciones l JOIN users u ON u.id=l.user_id LEFT JOIN sedes s ON s.id=l.sede_id LEFT JOIN users ap ON ap.id=l.aprobada_por
     WHERE l.id=$1`, [id]);
   if (!l) return null;
-  l.campos = await camposDe(l.sede_id);
+  l.campos = await camposDe(l.sede_id, l.zona_id);
+  const [extras, { rows: vals }] = await Promise.all([extrasPara(l.sede_id, l.zona_id), q(`SELECT campo_id, valor FROM liq_valores_extra WHERE liquidacion_id=$1`, [id])]);
+  l.extras = extras.map(c => ({ ...c, valor: (vals.find(v => v.campo_id === c.id) || {}).valor ?? null }));
   const [ops, { rows: lineas }, { rows: trans }, { rows: ver }] = await Promise.all([
     operadoresSede(l.campos),
     q(`SELECT * FROM liq_lineas WHERE liquidacion_id=$1`, [id]),
@@ -107,7 +155,7 @@ function entradaMotor(l, tarifas) {
     esquemaPago: l.esquema,
     paqueteoMinimo: l.paqueteo_minimo,
     tarifas,
-    otrosPagos: l.otros_pagos || 0,
+    otrosPagos: (l.otros_pagos || 0) + ajusteExtras(l),
     lineas: l.operadores.map(o => {
       const c = o.campos;
       return {
@@ -145,6 +193,7 @@ function bloqueantes(l) {
     const rech = o.transferencias.find(t => t.verificacion === 'RECHAZADA');
     if (rech) add('B-08', `El liquidador rechazó la transferencia de ${pesos(rech.monto)}${rech.nota ? ': ' + rech.nota : ''}. Bórrala y regístrala bien.`);
   }
+  for (const x of l.extras || []) if (x.obligatorio && (x.valor == null || x.valor === '')) add('B-10:' + x.id, `Falta llenar “${x.nombre}”.`);
   const gestTot = l.operadores.reduce((a, o) => a + o.planilla.total - o.planilla.dobles - o.planilla.dejados, 0);
   const efectivo = l.operadores.reduce((a, o) => a + (o.maneja_recaudo ? o.recaudo.domicilios + o.recaudo.cuotas : 0), 0);
   if (gestTot === 0 && efectivo > 0) add('B-04', 'Registraste dinero pero ningún paquete.');
@@ -335,8 +384,8 @@ async function logCambio(liqId, { operadorId = null, campo, antes, despues, user
  * respeta los campos de la sede y deja cada cambio en el historial.
  */
 async function guardarLineas(id, lineas, { userId, origen } = {}) {
-  const { rows: [l] } = await q(`SELECT sede_id FROM liquidaciones WHERE id=$1`, [id]);
-  const campos = await camposDe(l && l.sede_id);
+  const { rows: [l] } = await q(`SELECT sede_id, zona_id FROM liquidaciones WHERE id=$1`, [id]);
+  const campos = await camposDe(l && l.sede_id, l && l.zona_id);
   const ops = await operadoresActivos();
   const { rows: actuales } = await q(`SELECT * FROM liq_lineas WHERE liquidacion_id=$1`, [id]);
   for (const x of Array.isArray(lineas) ? lineas : []) {
@@ -463,7 +512,7 @@ async function borrarItem(id, tipo, itemId, quien = {}) {
 }
 
 module.exports = {
-  addTransferencia, addVereda, borrarItem, logCambio, cambios, camposSede, camposDe, opCampos, operadoresSede, CAMPOS_DEF, CAMPOS_TXT,
+  addTransferencia, addVereda, borrarItem, guardarExtras, extrasPara, mezclarZona, ajusteExtras, TIPOS_EXTRA, EFECTOS, valorNum, logCambio, cambios, camposSede, camposDe, opCampos, operadoresSede, CAMPOS_DEF, CAMPOS_TXT,
   CANALES, TARIFA_KEY, TARIFA_TXT, ESQUEMAS, EDITABLE_MENSAJERO,
   tarifasPara, operadoresActivos, zonasPara, cargar, entradaMotor, bloqueantes, alertas, recalcular,
   crear, asignar, guardarLineas, transicion, aprobar, tieneDatos, defaultsPara, clampInt, semaforoDe,

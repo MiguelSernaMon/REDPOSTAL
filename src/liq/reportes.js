@@ -31,7 +31,19 @@ function aTiempo(l, corte) {
 async function hoja(sedeId, fecha) {
   const sede = await sedeInfo(sedeId);
   const settings = await getSettings();
-  const ops = (await S.operadoresSede(sede.campos)).map(o => ({ id: o.id, codigo: o.codigo, nombre: o.nombre, campos: S.opCampos(o, sede.campos) }));
+  const opsRaw = await S.operadoresSede(sede.campos);
+  const ops = opsRaw.map(o => ({ id: o.id, codigo: o.codigo, nombre: o.nombre, campos: S.opCampos(o, sede.campos) }));
+  const zonas = await S.zonasPara(sedeId);
+  const { rows: zc } = await q(`SELECT id, campos FROM liq_zonas WHERE campos IS NOT NULL`);
+  // Campos efectivos por zona: lo de la sede con los ajustes de la zona
+  const camposZona = zid => {
+    const z = zc.find(x => x.id === zid);
+    const c = S.mezclarZona(sede.campos, z && z.campos);
+    const out = {};
+    for (const o of opsRaw) out[o.id] = (c.operadores && !c.operadores.includes(o.id)) ? { total: false } : S.opCampos(o, c);
+    return out;
+  };
+  const { rows: extras } = await q(`SELECT id, nombre, tipo, efecto, obligatorio, ayuda, zonas FROM liq_campos_extra WHERE active AND (sede_id IS NULL OR sede_id=$1) ORDER BY orden, id`, [sedeId]);
   const [{ rows: liqs }, { rows: users }, { rows: novs }] = await Promise.all([
     q(`SELECT l.*, u.full_name, u.foto_id AS user_foto, cb.full_name AS creada_por, ap.full_name AS aprobada_por_nombre
        FROM liquidaciones l JOIN users u ON u.id=l.user_id LEFT JOIN users cb ON cb.id=l.created_by LEFT JOIN users ap ON ap.id=l.aprobada_por
@@ -41,7 +53,7 @@ async function hoja(sedeId, fecha) {
     q(`SELECT nv.*, u.full_name AS autor FROM liq_novedades nv LEFT JOIN users u ON u.id=nv.created_by WHERE nv.sede_id=$1 AND nv.fecha=$2`, [sedeId, fecha]),
   ]);
   const ids = liqs.map(l => l.id);
-  const [{ rows: lineas }, { rows: tr }, { rows: ve }, { rows: ch }, { rows: ov }] = await Promise.all([
+  const [{ rows: lineas }, { rows: tr }, { rows: ve }, { rows: ch }, { rows: ov }, { rows: vx }] = await Promise.all([
     q(`SELECT * FROM liq_lineas WHERE liquidacion_id = ANY($1::bigint[])`, [ids]),
     q(`SELECT liquidacion_id, operador_id, sum(monto)::bigint AS monto, count(*)::int AS n,
          count(*) FILTER (WHERE verificacion='PENDIENTE')::int AS pend, count(*) FILTER (WHERE verificacion='RECHAZADA')::int AS rech
@@ -57,6 +69,7 @@ async function hoja(sedeId, fecha) {
          EXISTS (SELECT 1 FROM liq_cambios m WHERE m.liquidacion_id=c.liquidacion_id AND m.operador_id IS NOT DISTINCT FROM c.operador_id AND m.campo=c.campo AND m.origen='mensajero') AS habia_mensajero
        FROM liq_cambios c WHERE liquidacion_id = ANY($1::bigint[]) AND operador_id IS NOT NULL
        ORDER BY liquidacion_id, operador_id, campo, updated_at DESC`, [ids]),
+    q(`SELECT * FROM liq_valores_extra WHERE liquidacion_id = ANY($1::bigint[])`, [ids]),
   ]);
   const filas = liqs.map(l => {
     const celdas = {};
@@ -80,7 +93,8 @@ async function hoja(sedeId, fecha) {
       a_tiempo: aTiempo(l, settings.liq_hora_corte), aprobada_por: l.aprobada_por_nombre, aprobada_at: l.aprobada_at,
       llenado: { mensajero_desde: c.m_desde || null, mensajero_hasta: c.m_hasta || null, admin_hasta: c.a_hasta || null },
       editadas: ov.filter(x => x.liquidacion_id === l.id && x.origen === 'admin' && x.habia_mensajero).map(x => ({ op: x.operador_id, campo: x.campo, antes: x.antes, despues: x.despues, at: x.updated_at })),
-      celdas,
+      celdas, campos_op: camposZona(l.zona_id),
+      extras: Object.fromEntries(vx.filter(x => x.liquidacion_id === l.id).map(x => [x.campo_id, x.valor])),
     };
   });
   const sinLiq = users.filter(u => !liqs.some(l => l.user_id === u.id)).map(u => {
@@ -96,7 +110,7 @@ async function hoja(sedeId, fecha) {
   return {
     fecha, sede, laborable, festivo: T.holidayName(fecha), hora_corte: settings.liq_hora_corte, hoy: T.today(),
     operadores: ops, filas, sin_liquidacion: sinLiq,
-    zonas: await S.zonasPara(sedeId), tarifas: await S.tarifasPara(fecha),
+    zonas: zonas.map(z => ({ ...z, campos_op: camposZona(z.id) })), campos_sede_op: camposZona(null), extras, tarifas: await S.tarifasPara(fecha),
     esquemas: Object.entries(ESQUEMAS).map(([k, v]) => ({ valor: k, ...v })), canales: S.CANALES, novedades: NOVEDADES,
     resumen: {
       mensajeros: users.length, lineas: vivas.length, faltan, excusas: sinLiq.filter(u => u.novedad).length,

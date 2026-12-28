@@ -30,7 +30,9 @@
     else if (L.esquema === 'PRIORITARIO') { pag = extras; tarifa = t.extraPrioritario; }
     else if (L.esquema === 'APOYO_EXTERNO_RUTA') { pag = gest; tarifa = t.externoRuta; }
     else if (L.esquema === 'APOYO_EXTERNO_PRIORITARIO') { pag = gest; tarifa = t.externoPrioritario; }
-    var pagoPaq = pag * (tarifa || 0), pagoVer = ver * (t.vereda || 0), total = pagoPaq + pagoVer + (L.otros_pagos || 0);
+    var ajuste = 0;
+    (L.extras || []).forEach(function (x) { if (x.tipo === 'dinero' && x.efecto !== 'informativo' && x.valor) ajuste += (x.efecto === 'suma_pago' ? 1 : -1) * (parseInt(x.valor, 10) || 0); });
+    var pagoPaq = pag * (tarifa || 0), pagoVer = ver * (t.vereda || 0), total = pagoPaq + pagoVer + (L.otros_pagos || 0) + ajuste;
     return { gest: gest, extras: extras, pag: pag, tarifa: tarifa || 0, ver: ver, pagoPaq: pagoPaq, pagoVer: pagoVer, total: total, rec: rec, neto: rec - total };
   }
 
@@ -51,7 +53,7 @@
 
   // Lo digitado sin conexión se guarda en el celular y se recupera al volver
   function saveDraft() {
-    try { localStorage.setItem(draftKey(), JSON.stringify({ t: Date.now(), lineas: lineasPayload() })); } catch (e) { }
+    try { localStorage.setItem(draftKey(), JSON.stringify({ t: Date.now(), lineas: lineasPayload(), extras: extrasPayload() })); } catch (e) { }
   }
   function restoreDraft() {
     if (!editable()) { try { localStorage.removeItem(draftKey()); } catch (e) { } return; }
@@ -62,9 +64,11 @@
       o.planilla = { total: x.total, devoluciones: x.devoluciones, dobles: x.dobles, dejados: x.dejados };
       o.recaudo = { domicilios: x.domicilios, cuotas: x.cuotas };
     });
+    if (d.extras) (L.extras || []).forEach(function (x) { if (d.extras.hasOwnProperty(x.id)) x.valor = d.extras[x.id]; });
     dirty = true; scheduleSave(200);
   }
   function opById(id) { for (var i = 0; i < L.operadores.length; i++) if (L.operadores[i].id === Number(id)) return L.operadores[i]; return null; }
+  function extrasPayload() { var o = {}; (L.extras || []).forEach(function (x) { o[x.id] = x.valor == null ? '' : x.valor; }); return o; }
   function lineasPayload() {
     return L.operadores.map(function (o) {
       return { operador_id: o.id, total: o.planilla.total, devoluciones: o.planilla.devoluciones, dobles: o.planilla.dobles, dejados: o.planilla.dejados, domicilios: o.recaudo.domicilios, cuotas: o.recaudo.cuotas };
@@ -142,6 +146,19 @@
         }).join('') + '</div>' : '<p class="muted small" style="margin:0 0 10px">Cada entrega en vereda te suma ' + pesos(L.tarifas.vereda) + '.</p>') +
         (ed ? '<button type="button" class="btn sec block" id="lqAddVe">＋ Agregar vereda</button>' : '') + '</div>';
     }
+    // 5. Otros datos (campos propios de la sede o la zona)
+    if ((L.extras || []).length) {
+      h += '<div class="card"><h2><span class="n">' + (n++) + '</span> 📝 Otros datos</h2>' + L.extras.map(function (x) {
+        var lab = '<span>' + esc(x.nombre) + (x.obligatorio ? ' <b style="color:var(--bad)">*</b>' : '') + '</span>';
+        var hint = (x.ayuda ? '<small class="muted">' + esc(x.ayuda) + '</small>' : '') + (x.tipo === 'dinero' && x.efecto !== 'informativo' ? '<small class="' + (x.efecto === 'suma_pago' ? 'xok' : 'xbad') + '">' + (x.efecto === 'suma_pago' ? '➕ Se suma a lo que te pagamos' : '➖ Se descuenta de lo que te pagamos') + '</small>' : '');
+        var inp;
+        if (x.tipo === 'sino') inp = '<div class="lqyn" data-x="' + x.id + '"><button type="button" data-v="SI" class="' + (x.valor === 'SI' ? 'on' : '') + '"' + (ed ? '' : ' disabled') + '>Sí</button><button type="button" data-v="NO" class="' + (x.valor === 'NO' ? 'on' : '') + '"' + (ed ? '' : ' disabled') + '>No</button></div>';
+        else if (x.tipo === 'dinero') inp = '<div class="lqmoney"><i>$</i><input type="text" inputmode="numeric" class="lqx" data-x="' + x.id + '" data-t="dinero" value="' + (x.valor ? pesos(+x.valor).slice(1) : '') + '" placeholder="0"' + (ed ? '' : ' disabled') + '></div>';
+        else if (x.tipo === 'numero') inp = '<input type="number" inputmode="numeric" pattern="[0-9]*" class="lqx" data-x="' + x.id + '" data-t="numero" value="' + (x.valor || '') + '" placeholder="0"' + (ed ? '' : ' disabled') + '>';
+        else inp = '<input type="text" class="lqx" data-x="' + x.id + '" data-t="texto" maxlength="200" value="' + esc(x.valor || '') + '"' + (ed ? '' : ' disabled') + '>';
+        return '<label class="f lqxf">' + lab + inp + hint + '</label>';
+      }).join('') + '</div>';
+    }
     // Resumen
     h += '<div class="card lqres" id="lqRes"></div><div id="lqBloq"></div>';
     if (L.estado === 'APROBADA' || L.estado === 'ENVIADA') h += '<p class="small muted" style="text-align:center">' + (L.estado === 'ENVIADA' ? 'Si necesitas corregir algo, pídele al liquidador que te la devuelva.' : '') + '</p>';
@@ -217,7 +234,25 @@
       api('PUT', '/api/liq/' + L.id + '/zona', { zona_id: Number(z) }).then(function () { load(L.id); }).catch(function (e) { toast(e.message); load(L.id); });
     });
   }
+  function extraById(id) { for (var i = 0; i < (L.extras || []).length; i++) if (L.extras[i].id === Number(id)) return L.extras[i]; return null; }
   function bindForm() {
+    each('input.lqx', function (inp) {
+      on(inp, 'input', function () {
+        var x = extraById(inp.getAttribute('data-x')), t = inp.getAttribute('data-t');
+        if (t === 'dinero') { var v = num(inp.value); inp.value = v ? pesos(v).slice(1) : ''; x.valor = v ? String(v) : null; }
+        else if (t === 'numero') { x.valor = inp.value === '' ? null : String(num(inp.value)); }
+        else x.valor = inp.value;
+        changed();
+      });
+    });
+    each('.lqyn button', function (b) {
+      on(b, 'click', function () {
+        var box = b.parentNode, x = extraById(box.getAttribute('data-x')), v = b.getAttribute('data-v');
+        x.valor = x.valor === v ? null : v;
+        var bs = box.getElementsByTagName('button'); for (var i = 0; i < bs.length; i++) bs[i].className = bs[i].getAttribute('data-v') === x.valor ? 'on' : '';
+        changed();
+      });
+    });
     each('input.lqn', function (inp) {
       on(inp, 'input', function () {
         var o = opById(inp.getAttribute('data-op')), v = Math.min(num(inp.value), 5000);
@@ -249,7 +284,7 @@
     if (!dirty || !editable()) return saving || Promise.resolve();
     if (saving) return saving.then(flush);
     dirty = false;
-    saving = api('PUT', '/api/liq/' + L.id, { lineas: lineasPayload() }).then(function (j) {
+    saving = api('PUT', '/api/liq/' + L.id, { lineas: lineasPayload(), extras: extrasPayload() }).then(function (j) {
       saving = null; L.bloqueantes = j.bloqueantes; paintBloq(j.bloqueantes);
       try { localStorage.removeItem(draftKey()); } catch (e) { }
     }, function (e) {
@@ -386,7 +421,7 @@
       b.disabled = true; b.textContent = 'Enviando…';
       clearTimeout(saveTimer); dirty = false;
       (saving || Promise.resolve()).then(function () {
-        return api('POST', '/api/liq/' + L.id + '/enviar', { lineas: lineasPayload() });
+        return api('POST', '/api/liq/' + L.id + '/enviar', { lineas: lineasPayload(), extras: extrasPayload() });
       }).then(function (j) {
         try { localStorage.removeItem(draftKey()); } catch (e) { }
         L = j; render(); window.scrollTo(0, 0);
