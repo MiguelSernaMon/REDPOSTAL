@@ -168,6 +168,17 @@ async function copiarConfig(origen, destino, quien = {}) {
     await client.query(`
       UPDATE liq_zonas d SET paqueteo_minimo=z.paqueteo_minimo, campos=z.campos, active=TRUE, updated_at=now()
       FROM liq_zonas z WHERE z.sede_id=$1 AND z.active AND d.sede_id=$2 AND upper(d.nombre)=upper(z.nombre)`, [origen, destino]);
+    // Vigencia de hoy de cada zona copiada (las zonas nuevas empiezan con ese valor)
+    await client.query(`
+      INSERT INTO liq_zona_vigencias (zona_id, vigente_desde, paqueteo_minimo, tarifa_estandar, tarifa_prioritario, motivo)
+      SELECT d.id, $3::date, ov.paqueteo_minimo, ov.tarifa_estandar, ov.tarifa_prioritario, 'Copiado de otra sede'
+      FROM liq_zonas d JOIN liq_zonas o ON upper(o.nombre)=upper(d.nombre) AND o.sede_id=$1 AND o.active
+      CROSS JOIN LATERAL (SELECT paqueteo_minimo, tarifa_estandar, tarifa_prioritario FROM liq_zona_vigencias v
+        WHERE v.zona_id=o.id AND v.vigente_desde <= $3::date AND (v.hasta IS NULL OR v.hasta >= $3::date)
+        ORDER BY v.vigente_desde DESC, v.id DESC LIMIT 1) ov
+      WHERE d.sede_id=$2 AND d.active
+        AND NOT EXISTS (SELECT 1 FROM liq_zona_vigencias x WHERE x.zona_id=d.id AND x.vigente_desde=$3::date AND x.motivo='Copiado de otra sede')`,
+      [origen, destino, T.today()]);
     // Tarifas: todo el historial de la sede origen
     await client.query(`
       INSERT INTO liq_tarifas (sede_id, codigo, valor, vigente_desde, created_by) SELECT $2, codigo, valor, vigente_desde, $3 FROM liq_tarifas WHERE sede_id=$1
@@ -361,14 +372,17 @@ async function recalcular(id, { conAlertas } = {}) {
   if (!l) return null;
   if (l.estado === 'APROBADA' || l.estado === 'ANULADA') return l;
   const settings = await ajustesSede(l.sede_id);
-  const tarifas = await tarifasPara(l.fecha, l.sede_id);
+  const sedeT = await tarifasPara(l.fecha, l.sede_id);
+  const v = await valoresLiq(l, sedeT);
+  l.paqueteo_minimo = v.minimo;
+  const tarifas = v.tarifas;
   const r = calcular(entradaMotor(l, tarifas));
   const bloq = bloqueantes(l);
   const enviada = l.estado !== 'EN_DILIGENCIAMIENTO';
   const al = (conAlertas || enviada) ? await alertas(l, r, settings) : l.alertas;
-  await q(`UPDATE liquidaciones SET resultado=$2, engine_version=$3, bloqueantes=$4, alertas=$5, semaforo=$6, tarifas=$7, updated_at=now() WHERE id=$1`,
-    [id, JSON.stringify(r), ENGINE_VERSION, JSON.stringify(bloq), JSON.stringify(al), semaforoDe(bloq, al), JSON.stringify(tarifas)]);
-  Object.assign(l, { resultado: r, engine_version: ENGINE_VERSION, bloqueantes: bloq, alertas: al, semaforo: semaforoDe(bloq, al), tarifas });
+  await q(`UPDATE liquidaciones SET resultado=$2, engine_version=$3, bloqueantes=$4, alertas=$5, semaforo=$6, tarifas=$7, paqueteo_minimo=$8, valores_origen=$9, updated_at=now() WHERE id=$1`,
+    [id, JSON.stringify(r), ENGINE_VERSION, JSON.stringify(bloq), JSON.stringify(al), semaforoDe(bloq, al), JSON.stringify(tarifas), v.minimo, JSON.stringify(v.origen)]);
+  Object.assign(l, { resultado: r, engine_version: ENGINE_VERSION, bloqueantes: bloq, alertas: al, semaforo: semaforoDe(bloq, al), tarifas, valores_origen: v.origen });
   return l;
 }
 
@@ -390,7 +404,7 @@ async function crear(userId, fecha, { linea = 1, esquema, zona_id, createdBy } =
   let zonaNombre = null, minimo = 0;
   if (zona_id) {
     const { rows: [z] } = await q(`SELECT nombre, paqueteo_minimo FROM liq_zonas WHERE id=$1 AND sede_id=$2`, [zona_id, u.sede_id]);
-    if (z) { zonaNombre = z.nombre; minimo = z.paqueteo_minimo; } else zona_id = null;
+    if (z) { zonaNombre = z.nombre; const zv = await zonaVigente(zona_id, fecha); minimo = zv ? zv.paqueteo_minimo : z.paqueteo_minimo; } else zona_id = null;
   }
   const { rows: [l] } = await q(`
     INSERT INTO liquidaciones (user_id, sede_id, fecha, linea, esquema, zona_id, zona_nombre, paqueteo_minimo, created_by, estado)
@@ -404,7 +418,7 @@ async function crear(userId, fecha, { linea = 1, esquema, zona_id, createdBy } =
 }
 
 /** Cambia zona/esquema/mínimo especial/otros pagos (liquidador). Recalcula. */
-async function asignar(id, { esquema, zona_id, minimo, minimo_motivo, otros_pagos, otros_motivo }, userId, origen) {
+async function asignar(id, { esquema, zona_id, minimo, minimo_motivo, otros_pagos, otros_motivo, tarifa_manual, tarifa_motivo }, userId, origen) {
   const cur = await cargar(id);
   if (!cur) throw Object.assign(new Error('Liquidación no encontrada'), { status: 404 });
   if (cur.estado === 'APROBADA' || cur.estado === 'ANULADA') throw Object.assign(new Error('Ya está aprobada o anulada: no se puede cambiar'), { status: 409, expose: true });
@@ -415,17 +429,29 @@ async function asignar(id, { esquema, zona_id, minimo, minimo_motivo, otros_pago
   if (zona_id) {
     const { rows: [z] } = await q(`SELECT nombre, paqueteo_minimo FROM liq_zonas WHERE id=$1 AND sede_id=$2`, [zona_id, cur.sede_id]);
     if (!z) throw Object.assign(new Error('Esa zona no es de esta sede'), { status: 400, expose: true });
-    zonaNombre = z.nombre; min = z.paqueteo_minimo;
+    zonaNombre = z.nombre; const zv = await zonaVigente(zona_id, cur.fecha); min = zv ? zv.paqueteo_minimo : z.paqueteo_minimo;
   }
   let motivo = null;
   if (Number.isInteger(minimo) && minimo >= 0 && ESQUEMAS[esquema].llevaZona && minimo !== min) {
     if (!minimo_motivo || !String(minimo_motivo).trim()) throw Object.assign(new Error('Escribe el motivo del mínimo especial'), { status: 400, expose: true });
     min = minimo; motivo = String(minimo_motivo).trim().slice(0, 200);
+  } else if (minimo === undefined && cur.minimo_motivo && zona_id === cur.zona_id) {
+    // Cambiar otra cosa no borra un mínimo especial que ya estaba
+    min = cur.paqueteo_minimo; motivo = cur.minimo_motivo;
+  }
+  // Tarifa escrita a mano en esta liquidación (solo para la jornada que usa tarifa de paquete extra)
+  let tman = cur.tarifa_manual, tmot = cur.tarifa_motivo;
+  if (tarifa_manual === null) { tman = null; tmot = null; }
+  else if (Number.isInteger(tarifa_manual)) {
+    if (tarifa_manual < 0 || tarifa_manual > 10e6) throw bad('La tarifa debe ser un valor entero en pesos');
+    if (!tarifa_motivo || !String(tarifa_motivo).trim()) throw bad('Escribe el motivo de la tarifa');
+    tman = tarifa_manual; tmot = String(tarifa_motivo).trim().slice(0, 200);
   }
   const otros = Number.isInteger(otros_pagos) && otros_pagos >= 0 ? otros_pagos : cur.otros_pagos;
   if (otros && !(otros_motivo || cur.otros_motivo)) throw Object.assign(new Error('Escribe el motivo del pago adicional'), { status: 400, expose: true });
-  await q(`UPDATE liquidaciones SET esquema=$2, zona_id=$3, zona_nombre=$4, paqueteo_minimo=$5, minimo_motivo=$6, otros_pagos=$7, otros_motivo=$8, updated_at=now() WHERE id=$1`,
-    [id, esquema, zona_id, zonaNombre, min, motivo, otros, otros ? String(otros_motivo || cur.otros_motivo).slice(0, 200) : null]);
+  await q(`UPDATE liquidaciones SET esquema=$2, zona_id=$3, zona_nombre=$4, paqueteo_minimo=$5, minimo_motivo=$6, otros_pagos=$7, otros_motivo=$8, tarifa_manual=$9, tarifa_motivo=$10, updated_at=now() WHERE id=$1`,
+    [id, esquema, zona_id, zonaNombre, min, motivo, otros, otros ? String(otros_motivo || cur.otros_motivo).slice(0, 200) : null, tman, tmot]);
+  if (cur.tarifa_manual !== tman) await logCambio(id, { campo: 'tarifa de paquete extra', antes: cur.tarifa_manual, despues: tman, ...{ userId, origen: origen || 'admin' } });
   const quien = { userId, origen: origen || 'admin' };
   if (cur.esquema !== esquema) await logCambio(id, { campo: 'jornada', antes: ESQUEMAS[cur.esquema].etiqueta, despues: ESQUEMAS[esquema].etiqueta, ...quien });
   if ((cur.zona_nombre || '') !== (zonaNombre || '')) await logCambio(id, { campo: 'zona', antes: cur.zona_nombre, despues: zonaNombre, ...quien });
@@ -539,7 +565,8 @@ async function aprobar(id, userId) {
     throw Object.assign(new Error(`No se puede aprobar: está ${l.estado.toLowerCase().replace('_', ' ')}`), { status: 409, expose: true });
   if (l.bloqueantes.length)
     throw Object.assign(new Error('Tiene problemas sin resolver: ' + l.bloqueantes.map(b => b.mensaje).join(' ')), { status: 409, expose: true });
-  const { rowCount } = await q(`UPDATE liquidaciones SET estado='APROBADA', aprobada_at=now(), aprobada_por=$2, updated_at=now() WHERE id=$1 AND estado=$3`, [id, userId, l.estado]);
+  const fijos = { minimo: l.paqueteo_minimo, tarifa_estandar: l.tarifas.extraEstandar, tarifa_prioritario: l.tarifas.extraPrioritario };
+  const { rowCount } = await q(`UPDATE liquidaciones SET estado='APROBADA', aprobada_at=now(), aprobada_por=$2, valores_fijos=$4, updated_at=now() WHERE id=$1 AND estado=$3`, [id, userId, l.estado, JSON.stringify(fijos)]);
   if (!rowCount) throw Object.assign(new Error('La liquidación cambió mientras la revisabas. Ábrela de nuevo.'), { status: 409, expose: true });
   l.estado = 'APROBADA';
   await logCambio(id, { campo: 'estado', antes: null, despues: 'Aprobada', userId, origen: 'admin' });
@@ -591,9 +618,125 @@ async function borrarItem(id, tipo, itemId, quien = {}) {
   return true;
 }
 
+/* ---------- Topes y tarifas por zona, con vigencia ---------- */
+const FIN = '9999-12-31';
+
+/** Valor de la zona que rige en una fecha: la última vigencia que cubre ese día. */
+async function zonaVigente(zonaId, fecha, client = { query: q }) {
+  const { rows: [v] } = await client.query(`
+    SELECT paqueteo_minimo, tarifa_estandar, tarifa_prioritario FROM liq_zona_vigencias
+    WHERE zona_id=$1 AND vigente_desde <= $2 AND (hasta IS NULL OR hasta >= $2)
+    ORDER BY vigente_desde DESC, id DESC LIMIT 1`, [zonaId, fecha]);
+  return v || null;
+}
+
+/**
+ * Valores que rigen en una liquidación. Orden: escrito a mano en la liquidación (con motivo)
+ * > valor congelado al aprobar > valor de la zona en su fecha > general de la sede en su fecha.
+ */
+async function valoresLiq(l, sedeTarifas) {
+  const fijos = l.valores_fijos || null;
+  const zv = l.zona_id ? await zonaVigente(l.zona_id, l.fecha) : null;
+  const origen = {};
+  let minimo;
+  if (l.minimo_motivo) { minimo = l.paqueteo_minimo; origen.minimo = 'manual'; }
+  else if (fijos && fijos.minimo != null) { minimo = fijos.minimo; origen.minimo = 'aprobado'; }
+  else if (zv) { minimo = zv.paqueteo_minimo; origen.minimo = 'zona'; }
+  else { minimo = l.paqueteo_minimo; origen.minimo = 'sin zona'; }
+  const tarifas = { ...sedeTarifas };
+  for (const [codigo, campo, esq] of [['extraEstandar', 'tarifa_estandar', 'RUTA_ESTANDAR'], ['extraPrioritario', 'tarifa_prioritario', 'PRIORITARIO']]) {
+    if (l.tarifa_manual != null && l.esquema === esq) { tarifas[codigo] = l.tarifa_manual; origen[codigo] = 'manual'; }
+    else if (fijos && fijos[campo] != null) { tarifas[codigo] = fijos[campo]; origen[codigo] = 'aprobado'; }
+    else if (zv && zv[campo] != null) { tarifas[codigo] = zv[campo]; origen[codigo] = 'zona'; }
+    else { tarifas[codigo] = sedeTarifas[codigo]; origen[codigo] = 'general'; }
+  }
+  return { minimo, tarifas, origen };
+}
+
+/** Primera vigencia de una zona (al crearla o copiarla). */
+async function sembrarVigencia(zonaId, minimo, userId) {
+  await q(`INSERT INTO liq_zona_vigencias (zona_id, vigente_desde, paqueteo_minimo, motivo, created_by)
+    SELECT $1, DATE '2000-01-01', $2, 'Valor inicial', $3 WHERE NOT EXISTS (SELECT 1 FROM liq_zona_vigencias WHERE zona_id=$1)`, [zonaId, minimo, userId || null]);
+}
+
+function validarZona(b) {
+  const min = Number(b.paqueteo_minimo);
+  if (!Number.isInteger(min) || min < 0 || min > 500) throw bad('El mínimo debe ser un número entero entre 0 y 500');
+  const t = v => {
+    if (v === null || v === undefined || v === '') return null;
+    const n = Number(v);
+    if (!Number.isInteger(n) || n < 0 || n > 10e6) throw bad('La tarifa debe ser un número entero de pesos');
+    return n;
+  };
+  return { min, std: t(b.tarifa_estandar), prio: t(b.tarifa_prioritario) };
+}
+
+/** Desde cuándo y hasta cuándo rige un cambio. Nunca toca días pasados. */
+function rangoCambio(cuando, fecha) {
+  const hoy = T.today();
+  if (cuando === 'desde_hoy') return { desde: hoy, hasta: null, contar: FIN };
+  if (cuando === 'desde_fecha') {
+    if (!T.isDate(fecha) || fecha <= hoy) throw bad('La fecha debe ser posterior a hoy');
+    return { desde: fecha, hasta: null, contar: FIN };
+  }
+  if (cuando === 'un_dia') {
+    const d = T.isDate(fecha) ? fecha : hoy;
+    if (d < hoy) throw bad('No se cambian días pasados: corrige esa liquidación con un motivo');
+    return { desde: d, hasta: d, contar: d };
+  }
+  throw bad('Indica desde cuándo rige el cambio');
+}
+
+/** Vista previa: cuántas liquidaciones abiertas cambian y cuántas aprobadas quedan iguales. */
+async function previewCambio(zonaId, b) {
+  validarZona(b);
+  const r = rangoCambio(b.cuando, b.fecha);
+  const { rows } = await q(`SELECT estado NOT IN ('APROBADA','ANULADA') AS abierta, count(*)::int n FROM liquidaciones
+    WHERE zona_id=$1 AND fecha BETWEEN $2 AND $3 GROUP BY 1`, [zonaId, r.desde, r.contar]);
+  return {
+    desde: r.desde, hasta: r.hasta,
+    abiertas: (rows.find(x => x.abierta) || {}).n || 0,
+    aprobadas: (rows.find(x => !x.abierta) || {}).n || 0,
+  };
+}
+
+/** Registra un cambio de tope y/o tarifas de una zona y recalcula solo las liquidaciones abiertas afectadas. */
+async function cambiarZona(zonaId, b, userId) {
+  const v = validarZona(b);
+  const r = rangoCambio(b.cuando, b.fecha);
+  const motivo = b.motivo ? String(b.motivo).trim().slice(0, 200) : null;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: [z] } = await client.query(`SELECT id FROM liq_zonas WHERE id=$1 FOR UPDATE`, [zonaId]);
+    if (!z) throw Object.assign(new Error('Zona no encontrada'), { status: 404, expose: true });
+    const antes = await zonaVigente(zonaId, r.desde, client);
+    await client.query(`INSERT INTO liq_zona_vigencias (zona_id, vigente_desde, hasta, paqueteo_minimo, tarifa_estandar, tarifa_prioritario, motivo, created_by)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [zonaId, r.desde, r.hasta, v.min, v.std, v.prio, motivo, userId]);
+    const hoy = await zonaVigente(zonaId, T.today(), client);
+    await client.query(`UPDATE liq_zonas SET paqueteo_minimo=$2, updated_at=now() WHERE id=$1`, [zonaId, hoy ? hoy.paqueteo_minimo : v.min]);
+    await client.query('COMMIT');
+    const { rows: abiertas } = await q(`SELECT id FROM liquidaciones WHERE zona_id=$1 AND fecha BETWEEN $2 AND $3 AND estado NOT IN ('APROBADA','ANULADA') ORDER BY id`, [zonaId, r.desde, r.contar]);
+    for (const x of abiertas) await recalcular(x.id, { conAlertas: true });
+    return { desde: r.desde, hasta: r.hasta, recalculadas: abiertas.length, antes };
+  } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; } finally { client.release(); }
+}
+
+/** Actualiza a los valores de hoy una liquidación reabierta, con motivo. */
+async function actualizarValores(id, motivo, userId) {
+  const txt = String(motivo || '').trim();
+  if (!txt) throw bad('Escribe el motivo para actualizar los valores');
+  const cur = await cargar(id);
+  if (!cur) throw Object.assign(new Error('Liquidación no encontrada'), { status: 404, expose: true });
+  if (cur.estado === 'APROBADA' || cur.estado === 'ANULADA') throw Object.assign(new Error('Reábrela antes de actualizar sus valores'), { status: 409, expose: true });
+  await q(`UPDATE liquidaciones SET valores_fijos=NULL, updated_at=now() WHERE id=$1`, [id]);
+  await logCambio(id, { campo: 'valores', antes: 'congelados al aprobar', despues: 'actualizados: ' + txt.slice(0, 160), userId, origen: 'admin' });
+  return recalcular(id, { conAlertas: true });
+}
+
 module.exports = {
   addTransferencia, addVereda, borrarItem, guardarExtras, extrasPara, mezclarZona, ajusteExtras, TIPOS_EXTRA, EFECTOS, valorNum, logCambio, cambios, camposSede, camposDe, opCampos, operadoresSede, CAMPOS_DEF, CAMPOS_TXT,
   CANALES, TARIFA_KEY, TARIFA_TXT, ESQUEMAS, EDITABLE_MENSAJERO,
-  tarifasPara, operadoresActivos, opsDeSede, zonasPara, ajustesSede, faltantesLiq, previewCopia, copiarConfig, cargar, entradaMotor, bloqueantes, alertas, recalcular,
+  tarifasPara, operadoresActivos, opsDeSede, zonasPara, ajustesSede, faltantesLiq, previewCopia, copiarConfig, zonaVigente, valoresLiq, sembrarVigencia, previewCambio, cambiarZona, actualizarValores, cargar, entradaMotor, bloqueantes, alertas, recalcular,
   crear, asignar, guardarLineas, transicion, aprobar, tieneDatos, defaultsPara, clampInt, semaforoDe,
 };

@@ -36,6 +36,9 @@ r.get('/config', async (req, res) => {
        FROM sedes s WHERE s.active${sedeSql('s.id', req.allowed, [])} ORDER BY s.nombre`),
     q(`SELECT * FROM liq_campos_extra WHERE active AND sede_id IS NOT NULL${sedeSql('sede_id', req.allowed, [])} ORDER BY sede_id, orden, id`),
   ]);
+  const pv = [];
+  const { rows: vigencias } = await q(`SELECT v.*, u.full_name AS autor FROM liq_zona_vigencias v JOIN liq_zonas z ON z.id=v.zona_id
+    LEFT JOIN users u ON u.id=v.created_by WHERE z.sede_id IS NOT NULL${sedeSql('z.sede_id', req.allowed, pv)} ORDER BY v.zona_id, v.vigente_desde DESC, v.id DESC`, pv);
   // Cada sede lleva su configuración: hora de corte, operadores que usa y lo que le falta para activar
   const operadoresSede = {}, vigentes = {};
   for (const x of sedes) {
@@ -46,7 +49,7 @@ r.get('/config', async (req, res) => {
     vigentes[x.id] = await S.tarifasPara(T.today(), x.id);
   }
   res.json({
-    operadores, zonas, sedes, extras, tarifas, operadores_sede: operadoresSede, tarifas_vigentes: vigentes,
+    operadores, zonas, sedes, extras, tarifas, vigencias, operadores_sede: operadoresSede, tarifas_vigentes: vigentes,
     tipos_extra: S.TIPOS_EXTRA, campos_def: S.CAMPOS_DEF, tarifa_txt: S.TARIFA_TXT, tarifa_key: S.TARIFA_KEY,
     esquemas: Object.entries(S.ESQUEMAS).map(([k, v]) => ({ valor: k, ...v })), canales: S.CANALES,
   });
@@ -162,6 +165,7 @@ r.post('/zonas', async (req, res) => {
   if (!sedeDeCfg(req, res, sede)) return;
   try {
     const { rows: [z] } = await q(`INSERT INTO liq_zonas (nombre, sede_id, paqueteo_minimo) VALUES ($1,$2,$3) RETURNING *`, [nombre.toUpperCase(), sede, min]);
+    await S.sembrarVigencia(z.id, min, req.user.id);
     audit(req.user.id, 'liq_zona_creada', z); res.status(201).json(z);
   } catch (e) { if (e.code === '23505') return res.status(409).json({ error: 'Ya existe esa zona en esta sede' }); throw e; }
 });
@@ -191,12 +195,13 @@ r.put('/zonas/:id', async (req, res) => {
       const { rows } = await q(`SELECT id FROM liquidaciones WHERE zona_id=$1 AND estado IN ('EN_DILIGENCIAMIENTO','ENVIADA','OBSERVADA')`, [zid]);
       for (const x of rows) await S.recalcular(x.id);
     }
+    // Un cambio de mínimo crea una vigencia desde hoy: no borra el valor anterior ni toca días pasados
     let aplicadas = 0;
-    if (min !== cur.paqueteo_minimo && b.aplicar_abiertas !== false) {
-      const { rows } = await q(`UPDATE liquidaciones SET paqueteo_minimo=$2, zona_nombre=$3, updated_at=now()
-        WHERE zona_id=$1 AND fecha >= $4 AND minimo_motivo IS NULL AND estado IN ('EN_DILIGENCIAMIENTO','ENVIADA','OBSERVADA') RETURNING id`, [zid, min, z.nombre, T.today()]);
-      for (const x of rows) await S.recalcular(x.id);
-      aplicadas = rows.length;
+    const hoyV = await S.zonaVigente(zid, T.today());
+    if (b.paqueteo_minimo !== undefined && (!hoyV || min !== hoyV.paqueteo_minimo)) {
+      const c = await S.cambiarZona(zid, { paqueteo_minimo: min, tarifa_estandar: hoyV ? hoyV.tarifa_estandar : null,
+        tarifa_prioritario: hoyV ? hoyV.tarifa_prioritario : null, cuando: 'desde_hoy', motivo: s(b.motivo, 200) }, req.user.id);
+      aplicadas = c.recalculadas;
     }
     audit(req.user.id, 'liq_zona_editada', { id: zid, antes: cur.paqueteo_minimo, despues: min, aplicadas });
     res.json({ ...z, aplicadas });
@@ -383,6 +388,34 @@ r.get('/:id', async (req, res) => {
     settings: { empresa: (await getSettings()).empresa } });
 });
 
+// Topes y tarifas por zona con vigencia (la zona debe ser de una sede a la que tienes acceso)
+async function zonaDe(req, res, zid) {
+  const { rows: [z] } = await q(`SELECT id, sede_id FROM liq_zonas WHERE id=$1`, [zid]);
+  if (!z || !canSede(req, z.sede_id)) { res.status(404).json({ error: 'Zona no encontrada' }); return null; }
+  return z;
+}
+r.post('/zonas/:id/vigencias/preview', async (req, res) => {
+  const zid = id(req.params.id);
+  if (!await zonaDe(req, res, zid)) return;
+  try { res.json(await S.previewCambio(zid, req.body || {})); } catch (e) { fail(res, e); }
+});
+r.post('/zonas/:id/vigencias', async (req, res) => {
+  const zid = id(req.params.id);
+  if (!await zonaDe(req, res, zid)) return;
+  try {
+    const out = await S.cambiarZona(zid, req.body || {}, req.user.id);
+    audit(req.user.id, 'liq_zona_vigencia', { zona_id: zid, desde: out.desde, hasta: out.hasta, recalculadas: out.recalculadas });
+    res.json({ ok: true, ...out });
+  } catch (e) { fail(res, e); }
+});
+r.put('/:id/actualizar-valores', async (req, res) => {
+  const x = await own(req, res); if (!x) return;
+  try {
+    const l = await S.actualizarValores(x.id, (req.body || {}).motivo, req.user.id);
+    audit(req.user.id, 'liq_valores_actualizados', { id: x.id, motivo: String((req.body || {}).motivo || '').slice(0, 200) });
+    res.json({ ok: true, valores: l.valores_origen });
+  } catch (e) { fail(res, e); }
+});
 r.put('/:id/asignar', async (req, res) => {
   const x = await own(req, res); if (!x) return;
   const b = req.body || {};
@@ -391,6 +424,8 @@ r.put('/:id/asignar', async (req, res) => {
       esquema: b.esquema, zona_id: b.zona_id === undefined ? undefined : id(b.zona_id),
       minimo: b.minimo === '' || b.minimo == null ? undefined : Number(b.minimo), minimo_motivo: b.minimo_motivo,
       otros_pagos: b.otros_pagos === '' || b.otros_pagos == null ? undefined : Number(b.otros_pagos), otros_motivo: b.otros_motivo,
+      tarifa_manual: b.tarifa_manual === undefined ? undefined : (b.tarifa_manual === null || b.tarifa_manual === '' ? null : Number(b.tarifa_manual)),
+      tarifa_motivo: b.tarifa_motivo,
     }, req.user.id, 'admin');
     audit(req.user.id, 'liq_asignacion', { id: x.id, esquema: l.esquema, zona: l.zona_nombre, minimo: l.paqueteo_minimo, otros: l.otros_pagos });
     res.json({ ok: true });

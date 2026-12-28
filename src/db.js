@@ -492,6 +492,29 @@ const MIGRATIONS = [
    -- Zonas que quedaron sin sede (instalación sin sedes): no se usan; cada zona es de una sede
         UPDATE liq_zonas SET active = FALSE WHERE sede_id IS NULL;
         UPDATE sedes SET liq_campos = liq_campos - 'operadores' WHERE liq_campos ? 'operadores';`,
+  // 10. Topes y tarifas por zona con vigencia. Cada cambio es una fila nueva (nunca se sobrescribe).
+  // Un cambio de un solo día tiene hasta = ese día: al siguiente vuelve el valor anterior.
+  `CREATE TABLE liq_zona_vigencias (
+     id                 SERIAL PRIMARY KEY,
+     zona_id            INTEGER NOT NULL REFERENCES liq_zonas(id),
+     vigente_desde      DATE NOT NULL,
+     hasta              DATE,
+     paqueteo_minimo    INTEGER NOT NULL CHECK (paqueteo_minimo >= 0),
+     tarifa_estandar    INTEGER CHECK (tarifa_estandar IS NULL OR tarifa_estandar >= 0),
+     tarifa_prioritario INTEGER CHECK (tarifa_prioritario IS NULL OR tarifa_prioritario >= 0),
+     motivo             TEXT,
+     created_by         INTEGER REFERENCES users(id),
+     created_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+   );
+   CREATE INDEX liq_zona_vigencias_zona_idx ON liq_zona_vigencias (zona_id, vigente_desde, id);
+   INSERT INTO liq_zona_vigencias (zona_id, vigente_desde, paqueteo_minimo, motivo)
+     SELECT id, DATE '2000-01-01', paqueteo_minimo, 'Valor inicial' FROM liq_zonas;
+   ALTER TABLE liquidaciones ADD COLUMN tarifa_manual INTEGER CHECK (tarifa_manual IS NULL OR tarifa_manual >= 0),
+     ADD COLUMN tarifa_motivo TEXT, ADD COLUMN valores_fijos JSONB, ADD COLUMN valores_origen JSONB;
+   -- Las aprobadas conservan lo que se les liquidó: al reabrirlas no cambian
+   UPDATE liquidaciones SET valores_fijos = jsonb_build_object('minimo', paqueteo_minimo,
+       'tarifa_estandar', (tarifas->>'extraEstandar')::int, 'tarifa_prioritario', (tarifas->>'extraPrioritario')::int)
+     WHERE estado = 'APROBADA' AND tarifas IS NOT NULL;`,
 ];
 
 async function migrate() {

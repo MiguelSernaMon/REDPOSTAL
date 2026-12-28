@@ -181,3 +181,15 @@ src/routes-liq-*.js      API de liquidación (mensajero y administrador)
 test/                    pruebas del motor contra jornadas reales
 public/                  login, formulario móvil (m.*, liq-m.js) y panel (admin.*, liq-admin.js)
 ```
+
+## Topes y tarifas por zona, con vigencia (Liquidación)
+
+- Cada zona tiene su **tope** (paquetes mínimos) y su **tarifa por paquete extra**, guardados en `liq_zona_vigencias` con la fecha desde la que rigen. Un cambio nunca sobrescribe el valor anterior: agrega una fila.
+- Al cambiar un valor se pregunta el alcance: **Desde hoy en adelante** (por defecto), **Desde otra fecha** (solo futuro) o **Solo un día** (ese día; el día siguiente vuelve al valor anterior, porque la fila tiene fecha de fin).
+- Cada liquidación usa los valores vigentes en **su propia fecha**, aunque se cree o se llene días después.
+- Las liquidaciones **aprobadas** no cambian. Al reabrir conservan los valores con que se aprobaron (`valores_fijos`), salvo que el liquidador pida actualizarlos con un motivo (`PUT /:id/actualizar-valores`).
+- Para corregir un día pasado se cambia esa liquidación con motivo, no la zona.
+- Precedencia del precio: (1) tarifa escrita a mano en esa liquidación, con motivo; (2) valor de la zona en esa fecha; (3) valor general de la sede en esa fecha. La hoja muestra el origen, p. ej. "Tarifa de Belén: $3.000".
+- Desde la hoja (acción "Tope y tarifa de la zona") el alcance puede ser: solo este mensajero, toda la zona hoy, o toda la zona desde hoy / desde otra fecha. Antes de guardar se muestra cuántas liquidaciones abiertas cambian y que las aprobadas quedan iguales.
+- Migración 10: crea `liq_zona_vigencias` con el valor actual de cada zona como vigencia desde 2000-01-01, y agrega a `liquidaciones` las columnas `tarifa_manual`, `tarifa_motivo`, `valores_fijos` y `valores_origen`. Las aprobadas reciben sus valores fijos. No modifica migraciones anteriores.
+- Pruebas: `test/engine.golden.test.js` (motor, sin cambios de resultado) y los escenarios de vigencia (cambio hoy, ayer, mañana, día con llenado atrasado, "solo un día", cambio futuro, reabrir aprobada, otra sede, dos cambios el mismo día).

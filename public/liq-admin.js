@@ -802,7 +802,7 @@
       <div class="dwb" id="dwb"></div>
       <div class="dwf">
         <div class="menu-wrap"><button class="btn sm sec" id="dwMore">Más</button><div class="menu up hidden" id="dwMoreL">
-          <button data-a="print">Imprimir comprobante</button><button data-a="linea">Otra línea este día</button>
+          <button data-a="print">Imprimir comprobante</button><button data-a="tope">Tope y tarifa de la zona</button><button data-a="linea">Otra línea este día</button>
           ${['APROBADA', 'ANULADA'].includes(l.estado) ? '<button data-a="reabrir">Reabrir</button>' : ''}
           ${l.estado !== 'ANULADA' ? '<button data-a="anular" class="danger">Anular</button>' : ''}</div></div>
         <span class="grow"></span>
@@ -884,6 +884,12 @@
       const a = b.dataset.a;
       if (a === 'print') return openWeb({ tipo: 'liquidacion', id: l.id });
       if (a === 'reabrir') return reabrir();
+      if (a === 'tope') {
+        if (!l.zona_id) return toast('Primero elige la zona de esta liquidación');
+        const cc = await loadCfg(true), zz = cc.zonas.find(x => x.id === l.zona_id);
+        if (!zz) return toast('Zona no encontrada');
+        return valoresDialog(zz, (cc.sedes.find(x => x.id === S.sede) || {}).nombre || '', cc, l, refresh);
+      }
       if (a === 'anular') { const nota = await ask({ tone: 'danger', title: 'Anular liquidación', message: 'No cuenta en totales ni en Excel. Se puede reabrir.', input: { label: 'Motivo', placeholder: 'Ej: registrada por error' }, validate: v => v ? '' : 'Escribe el motivo', confirmText: 'Anular' }); if (nota) accion('anular', { nota }, 'Anulada'); }
       if (a === 'linea') {
         if (!(await ask({ tone: 'info', title: 'Agregar otra línea', message: `Para cuando ${l.full_name} trabajó dos jornadas distintas el mismo día (ej. ruta y apoyo externo). Cada línea se liquida aparte.`, confirmText: 'Agregar' }))) return;
@@ -1349,8 +1355,9 @@
         return `<article class="zcard ${z.active ? '' : 'off'}" data-zid="${z.id}">
           <header><h3 title="${esc(z.nombre)}">${esc(z.nombre)}</h3><span class="zs">Solo esta sede</span></header>
           <div class="zmin"><button class="ib big" data-mm="-1" ${puede ? '' : 'disabled'} aria-label="Menos">−</button><div><input type="number" min="0" max="500" value="${z.paqueteo_minimo}" data-min ${puede ? '' : 'disabled'} aria-label="Mínimo de paquetes"><small>paquetes mínimo</small></div><button class="ib big" data-mm="1" ${puede ? '' : 'disabled'} aria-label="Más">+</button></div>
+          <p class="vig small muted">${esc(vigTexto(c, z.id))}</p>
           <footer>${resumenCampos(z)}${extrasDe(z) ? `<span class="zc own">${extrasDe(z)} propio${extrasDe(z) === 1 ? '' : 's'}</span>` : ''}<span class="grow"></span>
-            <button class="btn sm sec" data-zc ${puede ? '' : 'disabled title="Solo el administrador general"'}>Campos</button><button class="btn sm sec" data-zm title="Más opciones" ${puede ? '' : 'disabled'}>Más</button></footer>
+            <button class="btn sm sec" data-tt ${puede ? '' : 'disabled'}>Tope y tarifa</button><button class="btn sm sec" data-zc ${puede ? '' : 'disabled title="Solo el administrador general"'}>Campos</button><button class="btn sm sec" data-zm title="Más opciones" ${puede ? '' : 'disabled'}>Más</button></footer>
           ${puede ? '' : `<div class="zlock" title="Zona compartida: solo el administrador general la cambia">${I('lock')}</div>`}
         </article>`;
       }).join('') || '<div class="empty">No hay zonas con este filtro.</div>';
@@ -1361,13 +1368,14 @@
           v = Math.max(0, Math.min(500, Math.round(Number(v) || 0))); inp.value = v;
           clearTimeout(t); card.classList.add('saving');
           t = setTimeout(async () => {
-            try { const r = await api('PUT', '/api/admin/liq/zonas/' + z.id, { paqueteo_minimo: v }); z.paqueteo_minimo = v; card.classList.remove('saving'); card.classList.add('saved'); setTimeout(() => card.classList.remove('saved'), 1200); toast(`${z.nombre}: mínimo ${v}${r.aplicadas ? `, ${r.aplicadas} liquidaciones abiertas actualizadas` : ''}`, 2200); }
+            try { const cc = S.cfg || c; const hv = vigenteHoy(cc, z.id); if (hv && hv.paqueteo_minimo === v) { card.classList.remove('saving'); return; } const r = await cambioRapido(cc, z, sd.nombre, v, () => {}); z.paqueteo_minimo = v; card.classList.remove('saving'); card.classList.add('saved'); setTimeout(() => card.classList.remove('saved'), 1200); if (!r) { inp.value = z.paqueteo_minimo; return; } toast(`${z.nombre}: mínimo ${v}${r.recalculadas ? `, ${r.recalculadas} liquidaciones abiertas actualizadas` : ''}`, 2200); }
             catch (e) { card.classList.remove('saving'); toast(e.message); inp.value = z.paqueteo_minimo; }
           }, 700);
         };
         card.querySelectorAll('[data-mm]').forEach(bt => bt.onclick = () => guardar(Number(inp.value) + Number(bt.dataset.mm)));
         inp.onchange = () => guardar(inp.value);
         card.querySelector('[data-zc]').onclick = () => zonaCampos(z, sd, c, draw);
+        card.querySelector('[data-tt]').onclick = async () => { const cc = await loadCfg(true); valoresDialog(cc.zonas.find(x => x.id === z.id) || z, sd.nombre, cc, null, () => config()); };
         card.querySelector('[data-zm]').onclick = () => editZona(z, sd);
       });
     };
@@ -1429,6 +1437,94 @@
         closeModal(); toast('Zona guardada'); S.cfgTab = 'zonas'; config();
       } catch (er) { toast(er.message); }
     };
+  }
+
+  // ---------- Tope y tarifa por zona, con vigencia ----------
+  const hoyStr = () => A.meta().hoy.date;
+  const sumaDias = (s, n) => { const d = new Date(s + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  /** Vigencia que rige hoy (la lista llega de más reciente a más antigua). */
+  const vigenteHoy = (c, zid) => (c.vigencias || []).find(v => v.zona_id === zid && v.vigente_desde <= hoyStr() && (!v.hasta || v.hasta >= hoyStr())) || null;
+  const proximoCambio = (c, zid) => (c.vigencias || []).filter(v => v.zona_id === zid && v.vigente_desde > hoyStr()).reduce((a, v) => (!a || v.vigente_desde < a.vigente_desde ? v : a), null);
+  const valorTarifa = v => (v == null ? 'general' : pesos(v));
+  const numOpt = v => { const t = String(v ?? '').replace(/[^\d]/g, ''); return t === '' ? null : Number(t); };
+  /** Texto corto de lo que rige en la zona hoy y su próximo cambio (para la tarjeta). */
+  function vigTexto(c, zid) {
+    const h = vigenteHoy(c, zid), p = proximoCambio(c, zid);
+    return `Extra ${valorTarifa(h && h.tarifa_estandar)} · prioritario ${valorTarifa(h && h.tarifa_prioritario)}${h ? ` · desde ${fF(h.vigente_desde)}` : ''}${p ? ` · próximo cambio ${fF(p.vigente_desde)}` : ''}`;
+  }
+  /** Texto de la vista previa: cuántas abiertas cambian y cuántas aprobadas quedan iguales. */
+  const textoPrevia = pv => `${pv.abiertas === 1 ? 'Una liquidación abierta cambia' : pv.abiertas + ' liquidaciones abiertas cambian'}. ${pv.aprobadas === 1 ? 'Una aprobada queda igual' : pv.aprobadas + ' aprobadas quedan iguales'}.`;
+  /** Revisa, confirma y guarda un cambio de tope y tarifas. Si viene una liquidación, también puede ser solo para ese mensajero. */
+  function valoresDialog(z, sedeNombre, c, liq, after) {
+    const h = vigenteHoy(c, z.id) || {}, hoy = hoyStr(), minHoy = h.paqueteo_minimo ?? z.paqueteo_minimo;
+    const opts = liq
+      ? [['liq', `Solo este mensajero (${liq.full_name}, ${fF(liq.fecha)})`], ['un_dia', 'Toda la zona solo hoy'], ['desde_hoy', 'Toda la zona desde hoy'], ['desde_fecha', 'Toda la zona desde otra fecha']]
+      : [['desde_hoy', 'Desde hoy en adelante'], ['desde_fecha', 'Desde otra fecha'], ['un_dia', 'Solo un día']];
+    const b = modal(`<h2>Tope y tarifa de ${esc(z.nombre)}</h2>
+      <p class="muted small" style="margin-top:calc(-1 * var(--s2))">Sede: <b>${esc(sedeNombre)}</b>. Hoy: mínimo ${minHoy}, extra estándar ${valorTarifa(h.tarifa_estandar)}, prioritario ${valorTarifa(h.tarifa_prioritario)}.</p>
+      <form id="vf"><div class="fgrid">
+        <label class="f"><span>Mínimo de paquetes</span><input type="number" name="min" min="0" max="500" required value="${liq ? liq.paqueteo_minimo : minHoy}"></label>
+        <label class="f"><span>Extra ruta estándar (vacío = general)</span><input type="text" inputmode="numeric" name="std" placeholder="General" value="${liq && liq.tarifa_manual != null && liq.esquema === 'RUTA_ESTANDAR' ? liq.tarifa_manual : (h.tarifa_estandar ?? '')}"></label>
+        <label class="f"><span>Extra prioritario (vacío = general)</span><input type="text" inputmode="numeric" name="prio" placeholder="General" value="${liq && liq.tarifa_manual != null && liq.esquema === 'PRIORITARIO' ? liq.tarifa_manual : (h.tarifa_prioritario ?? '')}"></label>
+      </div>
+      <div class="efs" role="radiogroup" aria-label="Alcance">${opts.map(([v, t], i) => `<label class="exo"><input type="radio" name="alc" value="${v}" ${i === 0 ? 'checked' : ''}><span>${esc(t)}</span></label>`).join('')}</div>
+      <label class="f" id="fechaRow" style="display:none"><span>Fecha</span><input type="date" name="fecha" value="${hoy}" min="${hoy}"></label>
+      <label class="f"><span>Motivo</span><input type="text" name="motivo" maxlength="200" placeholder="Ej: aumento acordado con la sede"></label>
+      <p class="small" id="prevTxt"></p>
+      <div class="actions"><button type="button" class="btn sec" id="vc">Cancelar</button><button class="btn">Revisar y guardar</button></div></form>`);
+    const f = b.querySelector('#vf'), alc = () => f.alc.value;
+    const cuerpo = () => ({ paqueteo_minimo: Number(f.min.value), tarifa_estandar: numOpt(f.std.value), tarifa_prioritario: numOpt(f.prio.value), cuando: alc() === 'liq' ? 'desde_hoy' : alc(), fecha: f.fecha.value, motivo: f.motivo.value.trim() });
+    const sync = async () => {
+      const esZona = alc() !== 'liq';
+      b.querySelector('#fechaRow').style.display = alc() === 'desde_fecha' || alc() === 'un_dia' ? '' : 'none';
+      f.fecha.min = alc() === 'desde_fecha' ? sumaDias(hoy, 1) : hoy;
+      if (!esZona) { b.querySelector('#prevTxt').textContent = 'Solo cambia la liquidación de este mensajero. La zona no cambia.'; return; }
+      try {
+        const pv = await api('POST', `/api/admin/liq/zonas/${z.id}/vigencias/preview`, cuerpo());
+        b.querySelector('#prevTxt').textContent = textoPrevia(pv);
+      } catch (e) { b.querySelector('#prevTxt').textContent = e.message; }
+    };
+    b.querySelectorAll('[name=alc]').forEach(r => r.onchange = sync);
+    f.fecha.onchange = sync; f.min.oninput = () => {}; f.std.oninput = f.prio.oninput = () => {};
+    sync();
+    b.querySelector('#vc').onclick = closeModal;
+    f.onsubmit = async e => {
+      e.preventDefault();
+      const min = Number(f.min.value), std = numOpt(f.std.value), prio = numOpt(f.prio.value), motivo = f.motivo.value.trim();
+      if (!Number.isInteger(min) || min < 0 || min > 500) return toast('El mínimo debe estar entre 0 y 500');
+      if (alc() === 'liq') {
+        if (!motivo) return toast('Escribe el motivo para este mensajero');
+        const esq = liq.esquema, tman = esq === 'RUTA_ESTANDAR' ? std : esq === 'PRIORITARIO' ? prio : null;
+        const ok = await ask({ tone: 'warn', title: `¿Cambiar solo la liquidación de ${liq.full_name}?`, message: `Sede: ${sedeNombre}. Mínimo: ${min} paquetes. ${tman != null ? `Tarifa a mano: ${pesos(tman)}. ` : ''}La zona no cambia. Motivo: ${motivo}.`, confirmText: 'Sí, cambiar' });
+        if (!ok) return;
+        try {
+          await api('PUT', `/api/admin/liq/${liq.id}/asignar`, { esquema: esq, zona_id: z.id, minimo: min, minimo_motivo: min !== z.paqueteo_minimo ? motivo : undefined, tarifa_manual: tman, tarifa_motivo: tman != null ? motivo : undefined });
+          closeModal(); toast('Liquidación actualizada'); after && after();
+        } catch (er) { toast(er.message, 4500); }
+        return;
+      }
+      const cuerpoZ = cuerpo();
+      const fecha = alc() === 'desde_fecha' ? f.fecha.value : alc() === 'un_dia' ? f.fecha.value || hoy : hoy;
+      const cuando = alc();
+      const fmt = v => (v == null ? 'general' : pesos(v));
+      const ok = await ask({ tone: 'warn', title: `¿Guardar el cambio en ${z.nombre}?`,
+        message: `Sede: ${sedeNombre}. Mínimo: antes ${minHoy}, ahora ${min}. Extra estándar: antes ${fmt(h.tarifa_estandar)}, ahora ${fmt(std)}. Prioritario: antes ${fmt(h.tarifa_prioritario)}, ahora ${fmt(prio)}. Rige ${cuando === 'un_dia' ? 'solo el ' + fF(fecha) : 'desde el ' + fF(fecha)}. ${b.querySelector('#prevTxt').textContent}`,
+        confirmText: 'Sí, guardar' });
+      if (!ok) return;
+      try {
+        const r = await api('POST', `/api/admin/liq/zonas/${z.id}/vigencias`, { ...cuerpoZ, cuando, fecha, motivo });
+        closeModal(); toast(`Guardado. ${r.recalculadas} liquidación${r.recalculadas === 1 ? '' : 'es'} abierta${r.recalculadas === 1 ? '' : 's'} recalculada${r.recalculadas === 1 ? '' : 's'}`, 4000); after && after();
+      } catch (er) { toast(er.message, 4500); }
+    };
+  }
+  /** Cambio rápido del mínimo (botones − y +): mismo flujo, siempre desde hoy. */
+  async function cambioRapido(c, z, sedeNombre, min, after) {
+    const h = vigenteHoy(c, z.id) || {};
+    const pv = await api('POST', `/api/admin/liq/zonas/${z.id}/vigencias/preview`, { paqueteo_minimo: min, tarifa_estandar: h.tarifa_estandar ?? null, tarifa_prioritario: h.tarifa_prioritario ?? null, cuando: 'desde_hoy' });
+    const ok = await ask({ tone: 'warn', title: `¿Cambiar el mínimo de ${z.nombre} a ${min}?`, message: `Sede: ${sedeNombre}. Desde hoy. ${textoPrevia(pv)}`, confirmText: 'Sí, cambiar' });
+    if (!ok) return false;
+    const r = await api('POST', `/api/admin/liq/zonas/${z.id}/vigencias`, { paqueteo_minimo: min, tarifa_estandar: h.tarifa_estandar ?? null, tarifa_prioritario: h.tarifa_prioritario ?? null, cuando: 'desde_hoy' });
+    after && after(); return r;
   }
 
   // ---------- Tarifas (de la sede) ----------

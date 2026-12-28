@@ -164,7 +164,7 @@
   let liqScript = null;
   function liquidacion(view) {
     if (!liqScript) liqScript = new Promise((res, rej) => {
-      const sc = document.createElement('script'); sc.src = '/liq-admin.js?v=13';
+      const sc = document.createElement('script'); sc.src = '/liq-admin.js?v=15';
       sc.onload = res; sc.onerror = () => { liqScript = null; rej(new Error('No se pudo cargar el módulo de liquidación')); };
       document.body.appendChild(sc);
     });
