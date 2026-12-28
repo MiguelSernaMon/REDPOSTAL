@@ -13,13 +13,21 @@ const TARIFA_TXT = { EXTRA_ESTANDAR: 'Paquete extra (ruta estándar)', EXTRA_PRI
 const EDITABLE_MENSAJERO = ['EN_DILIGENCIAMIENTO', 'OBSERVADA'];
 const pesos = n => '$' + Math.round(n).toLocaleString('es-CO');
 
-/** Tarifas vigentes en una fecha (R-15). */
-async function tarifasPara(fecha, client = { query: q }) {
+/** Tarifas vigentes en una fecha para una sede (R-15). Cada sede tiene las suyas. */
+async function tarifasPara(fecha, sedeId, client = { query: q }) {
   const { rows } = await client.query(`
-    SELECT DISTINCT ON (codigo) codigo, valor FROM liq_tarifas WHERE vigente_desde <= $1 ORDER BY codigo, vigente_desde DESC`, [fecha]);
+    SELECT DISTINCT ON (codigo) codigo, valor FROM liq_tarifas WHERE sede_id=$2 AND vigente_desde <= $1 ORDER BY codigo, vigente_desde DESC`, [fecha, sedeId]);
   const t = { extraEstandar: 0, extraPrioritario: 0, vereda: 0, externoRuta: 0, externoPrioritario: 0 };
   for (const r of rows) t[TARIFA_KEY[r.codigo]] = r.valor;
   return t;
+}
+
+/** Ajustes que usa la liquidación de una sede: la hora de corte es de la sede. */
+async function ajustesSede(sedeId) {
+  const settings = await getSettings();
+  if (!sedeId) return settings;
+  const { rows: [x] } = await q(`SELECT liq_hora_corte FROM sedes WHERE id=$1`, [sedeId]);
+  return { ...settings, liq_hora_corte: (x && x.liq_hora_corte) || settings.liq_hora_corte };
 }
 
 /** Campos que llena cada sede (configurables). null en la base = todos. */
@@ -90,21 +98,94 @@ function opCampos(o, c) {
     veredas: o.maneja_veredas && c.veredas,
   };
 }
-/** Operadores que usa una sede. */
-async function operadoresSede(campos) {
-  const ops = await operadoresActivos();
-  return campos.operadores ? ops.filter(o => campos.operadores.includes(o.id)) : ops;
+/** Operadores que usa una sede, con lo que maneja en ESA sede (cobra, desglose, veredas). */
+async function operadoresSede(sedeId, campos) {
+  const { rows } = await q(`SELECT o.id, o.codigo, o.nombre, o.orden, so.maneja_recaudo, so.maneja_desglose, so.maneja_veredas
+    FROM liq_sede_operadores so JOIN liq_operadores o ON o.id=so.operador_id
+    WHERE so.sede_id=$1 AND so.activo AND o.active ORDER BY o.orden, o.id`, [sedeId]);
+  return campos && Array.isArray(campos.operadores) ? rows.filter(o => campos.operadores.includes(o.id)) : rows;
 }
-
-async function operadoresActivos() {
-  const { rows } = await q(`SELECT * FROM liq_operadores WHERE active ORDER BY orden, id`);
+/** Operadores con su configuración en una sede (también los que no usa, para mostrarlos). */
+async function opsDeSede(sedeId, ids = null) {
+  const { rows } = await q(`SELECT o.id, o.codigo, o.nombre, o.orden, o.active, COALESCE(so.activo, FALSE) AS activo,
+      COALESCE(so.maneja_recaudo, TRUE) AS maneja_recaudo, COALESCE(so.maneja_desglose, TRUE) AS maneja_desglose, COALESCE(so.maneja_veredas, TRUE) AS maneja_veredas
+    FROM liq_operadores o LEFT JOIN liq_sede_operadores so ON so.operador_id=o.id AND so.sede_id=$1
+    WHERE ($2::int[] IS NULL OR o.id = ANY($2::int[])) ORDER BY o.orden, o.id`, [sedeId, ids]);
   return rows;
 }
+async function operadoresActivos(sedeId) {
+  return operadoresSede(sedeId, null);
+}
 
-/** Zonas visibles para una sede (las propias y las compartidas). */
+/** Zonas de una sede. Cada zona pertenece a una sola sede. */
 async function zonasPara(sedeId) {
-  const { rows } = await q(`SELECT id, nombre, paqueteo_minimo, sede_id FROM liq_zonas WHERE active AND (sede_id IS NULL OR sede_id=$1) ORDER BY nombre`, [sedeId]);
+  const { rows } = await q(`SELECT id, nombre, paqueteo_minimo, sede_id FROM liq_zonas WHERE active AND sede_id=$1 ORDER BY nombre`, [sedeId]);
   return rows;
+}
+
+/** Lo que falta para que una sede pueda activar la liquidación. Vacío = lista. */
+async function faltantesLiq(sedeId) {
+  const faltan = [];
+  const { rows: [z] } = await q(`SELECT count(*)::int AS n FROM liq_zonas WHERE active AND sede_id=$1`, [sedeId]);
+  if (!z.n) faltan.push('Al menos una zona');
+  const { rows: tar } = await q(`SELECT DISTINCT codigo FROM liq_tarifas WHERE sede_id=$1`, [sedeId]);
+  for (const c of Object.keys(TARIFA_KEY)) if (!tar.some(t => t.codigo === c)) faltan.push(`Tarifa: ${TARIFA_TXT[c]}`);
+  const { rows: [o] } = await q(`SELECT count(*)::int AS n FROM liq_sede_operadores so JOIN liq_operadores op ON op.id=so.operador_id WHERE so.sede_id=$1 AND so.activo AND op.active`, [sedeId]);
+  if (!o.n) faltan.push('Al menos un operador');
+  return faltan;
+}
+
+/** Vista previa de copiar la configuración de una sede a otra: qué se crea, qué se reemplaza. */
+async function previewCopia(origen, destino) {
+  const { rows: zo } = await q(`SELECT nombre, paqueteo_minimo FROM liq_zonas WHERE sede_id=$1 AND active ORDER BY nombre`, [origen]);
+  const { rows: zd } = await q(`SELECT nombre FROM liq_zonas WHERE sede_id=$1 AND active`, [destino]);
+  const { rows: [t] } = await q(`SELECT count(*)::int AS n FROM liq_tarifas WHERE sede_id=$1`, [origen]);
+  const { rows: [xo] } = await q(`SELECT count(*)::int AS n FROM liq_campos_extra WHERE sede_id=$1 AND active`, [origen]);
+  const { rows: [so] } = await q(`SELECT hora_corte AS h FROM (SELECT liq_hora_corte AS hora_corte FROM sedes WHERE id=$1) x`, [origen]);
+  const { rows: [sd] } = await q(`SELECT liq_hora_corte AS h FROM sedes WHERE id=$1`, [destino]);
+  const { rows: [op] } = await q(`SELECT count(*)::int AS n FROM liq_sede_operadores WHERE sede_id=$1 AND activo`, [origen]);
+  const nombres = new Set(zd.map(z => z.nombre.toUpperCase()));
+  return {
+    zonas_nuevas: zo.filter(z => !nombres.has(z.nombre.toUpperCase())).map(z => z.nombre),
+    zonas_existentes: zo.filter(z => nombres.has(z.nombre.toUpperCase())).map(z => z.nombre),
+    tarifas: t.n, operadores: op.n, campos_extra: xo.n,
+    hora_corte: { antes: sd && sd.h, despues: so && so.h },
+  };
+}
+
+/** Copia la configuración de una sede a otra. No copia mensajeros ni liquidaciones. */
+async function copiarConfig(origen, destino, quien = {}) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`UPDATE sedes SET liq_hora_corte=(SELECT liq_hora_corte FROM sedes WHERE id=$1) WHERE id=$2`, [origen, destino]);
+    await client.query(`UPDATE sedes SET liq_campos=(SELECT liq_campos FROM sedes WHERE id=$1) WHERE id=$2`, [origen, destino]);
+    // Zonas: si existe la misma (por nombre) se actualiza; si no, se crea
+    await client.query(`
+      INSERT INTO liq_zonas (nombre, sede_id, paqueteo_minimo, active, campos, updated_at)
+      SELECT z.nombre, $2, z.paqueteo_minimo, z.active, z.campos, now() FROM liq_zonas z
+      WHERE z.sede_id=$1 AND z.active AND NOT EXISTS (SELECT 1 FROM liq_zonas d WHERE d.sede_id=$2 AND upper(d.nombre)=upper(z.nombre))`, [origen, destino]);
+    await client.query(`
+      UPDATE liq_zonas d SET paqueteo_minimo=z.paqueteo_minimo, campos=z.campos, active=TRUE, updated_at=now()
+      FROM liq_zonas z WHERE z.sede_id=$1 AND z.active AND d.sede_id=$2 AND upper(d.nombre)=upper(z.nombre)`, [origen, destino]);
+    // Tarifas: todo el historial de la sede origen
+    await client.query(`
+      INSERT INTO liq_tarifas (sede_id, codigo, valor, vigente_desde, created_by) SELECT $2, codigo, valor, vigente_desde, $3 FROM liq_tarifas WHERE sede_id=$1
+      ON CONFLICT (sede_id, codigo, vigente_desde) DO UPDATE SET valor=EXCLUDED.valor, created_by=EXCLUDED.created_by, created_at=now()`, [origen, destino, quien.userId || null]);
+    // Operadores de la sede: mismos que usa el origen
+    await client.query(`
+      INSERT INTO liq_sede_operadores (sede_id, operador_id, activo, maneja_recaudo, maneja_desglose, maneja_veredas)
+      SELECT $2, operador_id, activo, maneja_recaudo, maneja_desglose, maneja_veredas FROM liq_sede_operadores WHERE sede_id=$1
+      ON CONFLICT (sede_id, operador_id) DO UPDATE SET activo=EXCLUDED.activo, maneja_recaudo=EXCLUDED.maneja_recaudo, maneja_desglose=EXCLUDED.maneja_desglose, maneja_veredas=EXCLUDED.maneja_veredas`, [origen, destino]);
+    // Campos propios: los que no existan en el destino por nombre
+    await client.query(`
+      INSERT INTO liq_campos_extra (sede_id, nombre, tipo, efecto, obligatorio, ayuda, zonas, orden, active)
+      SELECT $2, e.nombre, e.tipo, e.efecto, e.obligatorio, e.ayuda,
+        CASE WHEN e.zonas IS NULL THEN NULL ELSE (SELECT COALESCE(array_agg(d.id), '{}') FROM liq_zonas o JOIN liq_zonas d ON upper(d.nombre)=upper(o.nombre) AND d.sede_id=$2 WHERE o.id = ANY(e.zonas)) END,
+        e.orden, TRUE FROM liq_campos_extra e
+      WHERE e.sede_id=$1 AND e.active AND NOT EXISTS (SELECT 1 FROM liq_campos_extra d WHERE d.sede_id=$2 AND d.active AND upper(d.nombre)=upper(e.nombre))`, [origen, destino]);
+    await client.query('COMMIT');
+  } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
 }
 
 /** Carga una liquidación completa: cabecera, mensajero, operadores con planilla, transferencias y veredas. */
@@ -118,7 +199,7 @@ async function cargar(id) {
   const [extras, { rows: vals }] = await Promise.all([extrasPara(l.sede_id, l.zona_id), q(`SELECT campo_id, valor FROM liq_valores_extra WHERE liquidacion_id=$1`, [id])]);
   l.extras = extras.map(c => ({ ...c, valor: (vals.find(v => v.campo_id === c.id) || {}).valor ?? null }));
   const [ops, { rows: lineas }, { rows: trans }, { rows: ver }] = await Promise.all([
-    operadoresSede(l.campos),
+    operadoresSede(l.sede_id, l.campos),
     q(`SELECT * FROM liq_lineas WHERE liquidacion_id=$1`, [id]),
     q(`SELECT t.*, f.sha256 FROM liq_transferencias t LEFT JOIN fotos f ON f.id=t.foto_id WHERE t.liquidacion_id=$1 ORDER BY t.id`, [id]),
     q(`SELECT * FROM liq_veredas WHERE liquidacion_id=$1 ORDER BY id`, [id]),
@@ -131,8 +212,7 @@ async function cargar(id) {
     return (ln && (ln.total_planilla || ln.efectivo_domicilios || ln.efectivo_cuotas)) || trans.some(t => t.operador_id === oid) || ver.some(v => v.operador_id === oid);
   });
   if (conDatos.some(oid => !ops.some(o => o.id === oid))) {
-    const { rows } = await q(`SELECT * FROM liq_operadores WHERE id = ANY($1::int[]) ORDER BY orden, id`, [[...new Set([...ops.map(o => o.id), ...conDatos])]]);
-    lista = rows;
+    lista = await opsDeSede(l.sede_id, [...new Set([...ops.map(o => o.id), ...conDatos])]);
   }
   l.operadores = lista.map(o => {
     const ln = lineas.find(x => x.operador_id === o.id) || {};
@@ -280,8 +360,8 @@ async function recalcular(id, { conAlertas } = {}) {
   const l = await cargar(id);
   if (!l) return null;
   if (l.estado === 'APROBADA' || l.estado === 'ANULADA') return l;
-  const settings = await getSettings();
-  const tarifas = await tarifasPara(l.fecha);
+  const settings = await ajustesSede(l.sede_id);
+  const tarifas = await tarifasPara(l.fecha, l.sede_id);
   const r = calcular(entradaMotor(l, tarifas));
   const bloq = bloqueantes(l);
   const enviada = l.estado !== 'EN_DILIGENCIAMIENTO';
@@ -309,7 +389,7 @@ async function crear(userId, fecha, { linea = 1, esquema, zona_id, createdBy } =
   if (!ESQUEMAS[esquema].llevaZona) zona_id = null;
   let zonaNombre = null, minimo = 0;
   if (zona_id) {
-    const { rows: [z] } = await q(`SELECT nombre, paqueteo_minimo FROM liq_zonas WHERE id=$1`, [zona_id]);
+    const { rows: [z] } = await q(`SELECT nombre, paqueteo_minimo FROM liq_zonas WHERE id=$1 AND sede_id=$2`, [zona_id, u.sede_id]);
     if (z) { zonaNombre = z.nombre; minimo = z.paqueteo_minimo; } else zona_id = null;
   }
   const { rows: [l] } = await q(`
@@ -333,8 +413,8 @@ async function asignar(id, { esquema, zona_id, minimo, minimo_motivo, otros_pago
   else if (zona_id === undefined) zona_id = cur.zona_id;
   let zonaNombre = null, min = 0;
   if (zona_id) {
-    const { rows: [z] } = await q(`SELECT nombre, paqueteo_minimo FROM liq_zonas WHERE id=$1`, [zona_id]);
-    if (!z) throw Object.assign(new Error('Zona no encontrada'), { status: 400, expose: true });
+    const { rows: [z] } = await q(`SELECT nombre, paqueteo_minimo FROM liq_zonas WHERE id=$1 AND sede_id=$2`, [zona_id, cur.sede_id]);
+    if (!z) throw Object.assign(new Error('Esa zona no es de esta sede'), { status: 400, expose: true });
     zonaNombre = z.nombre; min = z.paqueteo_minimo;
   }
   let motivo = null;
@@ -386,7 +466,7 @@ async function logCambio(liqId, { operadorId = null, campo, antes, despues, user
 async function guardarLineas(id, lineas, { userId, origen } = {}) {
   const { rows: [l] } = await q(`SELECT sede_id, zona_id FROM liquidaciones WHERE id=$1`, [id]);
   const campos = await camposDe(l && l.sede_id, l && l.zona_id);
-  const ops = await operadoresActivos();
+  const ops = await opsDeSede(l && l.sede_id);
   const { rows: actuales } = await q(`SELECT * FROM liq_lineas WHERE liquidacion_id=$1`, [id]);
   for (const x of Array.isArray(lineas) ? lineas : []) {
     const o = ops.find(op => op.id === Number(x.operador_id));
@@ -514,6 +594,6 @@ async function borrarItem(id, tipo, itemId, quien = {}) {
 module.exports = {
   addTransferencia, addVereda, borrarItem, guardarExtras, extrasPara, mezclarZona, ajusteExtras, TIPOS_EXTRA, EFECTOS, valorNum, logCambio, cambios, camposSede, camposDe, opCampos, operadoresSede, CAMPOS_DEF, CAMPOS_TXT,
   CANALES, TARIFA_KEY, TARIFA_TXT, ESQUEMAS, EDITABLE_MENSAJERO,
-  tarifasPara, operadoresActivos, zonasPara, cargar, entradaMotor, bloqueantes, alertas, recalcular,
+  tarifasPara, operadoresActivos, opsDeSede, zonasPara, ajustesSede, faltantesLiq, previewCopia, copiarConfig, cargar, entradaMotor, bloqueantes, alertas, recalcular,
   crear, asignar, guardarLineas, transicion, aprobar, tieneDatos, defaultsPara, clampInt, semaforoDe,
 };

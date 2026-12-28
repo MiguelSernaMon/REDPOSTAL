@@ -413,6 +413,85 @@ const MIGRATIONS = [
    );`,
   `ALTER TABLE inspections ADD COLUMN revisada_por INTEGER REFERENCES users(id);
    ALTER TABLE inspections ADD COLUMN revisada_at TIMESTAMPTZ;`,
+`-- Liquidación por sede: zonas, tarifas, hora de corte y operadores son de cada sede. Nada es compartido.
+   ALTER TABLE sedes ADD COLUMN liq_hora_corte TEXT NOT NULL DEFAULT '20:00' CHECK (liq_hora_corte ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$');
+   UPDATE sedes SET liq_hora_corte = COALESCE((SELECT value->>'liq_hora_corte' FROM settings WHERE key='general'), '20:00');
+
+   -- Tarifas: cada sede tiene su historial completo (se copia el de hoy a cada sede)
+   ALTER TABLE liq_tarifas ADD COLUMN sede_id INTEGER REFERENCES sedes(id);
+   ALTER TABLE liq_tarifas DROP CONSTRAINT IF EXISTS liq_tarifas_codigo_vigente_desde_key;
+   CREATE UNIQUE INDEX liq_tarifas_sede_codigo_desde_uq ON liq_tarifas (sede_id, codigo, vigente_desde);
+   INSERT INTO liq_tarifas (sede_id, codigo, valor, vigente_desde, created_by, created_at)
+     SELECT s.id, t.codigo, t.valor, t.vigente_desde, t.created_by, t.created_at FROM liq_tarifas t CROSS JOIN sedes s WHERE t.sede_id IS NULL;
+   DELETE FROM liq_tarifas WHERE sede_id IS NULL;
+   ALTER TABLE liq_tarifas ALTER COLUMN sede_id SET NOT NULL;
+
+   -- Zonas compartidas: se copian a cada sede (si la sede ya tiene una zona con ese nombre, se usa esa) y se apagan
+   CREATE TEMP TABLE liq_mapa_zonas (old_id INT, sede_id INT, new_id INT) ON COMMIT DROP;
+   CREATE TEMP TABLE liq_mapa_extras (old_id INT, sede_id INT, new_id INT) ON COMMIT DROP;
+   DO $mig$
+   DECLARE z RECORD; e RECORD; s RECORD; nuevo INT; nuevo_e INT; zs INT[];
+   BEGIN
+     FOR z IN SELECT * FROM liq_zonas WHERE sede_id IS NULL ORDER BY id LOOP
+       FOR s IN SELECT id FROM sedes ORDER BY id LOOP
+         nuevo := NULL;
+         SELECT id INTO nuevo FROM liq_zonas WHERE sede_id = s.id AND upper(nombre) = upper(z.nombre);
+         IF nuevo IS NULL THEN
+           INSERT INTO liq_zonas (nombre, sede_id, paqueteo_minimo, active, campos, updated_at)
+             VALUES (z.nombre, s.id, z.paqueteo_minimo, z.active, z.campos, now()) RETURNING id INTO nuevo;
+         END IF;
+         INSERT INTO liq_mapa_zonas (old_id, sede_id, new_id) VALUES (z.id, s.id, nuevo);
+         UPDATE users SET liq_zona_id = nuevo WHERE liq_zona_id = z.id AND sede_id = s.id;
+         UPDATE liquidaciones SET zona_id = nuevo WHERE zona_id = z.id AND sede_id = s.id;
+       END LOOP;
+       UPDATE liq_zonas SET active = FALSE WHERE id = z.id;
+     END LOOP;
+
+     -- Campos extra compartidos: una copia por sede, con sus zonas traducidas a las de esa sede
+     FOR e IN SELECT * FROM liq_campos_extra WHERE sede_id IS NULL ORDER BY id LOOP
+       FOR s IN SELECT id FROM sedes ORDER BY id LOOP
+         IF e.zonas IS NULL THEN zs := NULL;
+         ELSE
+           zs := ARRAY(SELECT x FROM (SELECT COALESCE((SELECT m.new_id FROM liq_mapa_zonas m WHERE m.old_id = zid AND m.sede_id = s.id), zid) AS x
+                      FROM unnest(e.zonas) AS zid) q
+                      WHERE x IN (SELECT id FROM liq_zonas WHERE sede_id = s.id));
+         END IF;
+         INSERT INTO liq_campos_extra (sede_id, nombre, tipo, efecto, obligatorio, ayuda, zonas, orden, active)
+           VALUES (s.id, e.nombre, e.tipo, e.efecto, e.obligatorio, e.ayuda, zs, e.orden, e.active AND (zs IS NULL OR cardinality(zs) > 0))
+           RETURNING id INTO nuevo_e;
+         INSERT INTO liq_mapa_extras (old_id, sede_id, new_id) VALUES (e.id, s.id, nuevo_e);
+       END LOOP;
+       UPDATE liq_campos_extra SET active = FALSE WHERE id = e.id;
+     END LOOP;
+   END
+   $mig$;
+   -- Campos de una sede que ya tenían zonas de otra sede: sus zonas pasan a las de su sede
+   UPDATE liq_campos_extra x SET zonas = ARRAY(SELECT COALESCE((SELECT m.new_id FROM liq_mapa_zonas m WHERE m.old_id = zid AND m.sede_id = x.sede_id), zid) FROM unnest(x.zonas) AS zid)
+     WHERE x.sede_id IS NOT NULL AND x.zonas IS NOT NULL;
+   UPDATE liq_valores_extra v SET campo_id = m.new_id FROM liquidaciones l, liq_mapa_extras m
+     WHERE v.liquidacion_id = l.id AND v.campo_id = m.old_id AND m.sede_id = l.sede_id;
+   UPDATE users SET liq_zona_id = NULL WHERE liq_zona_id IN (SELECT id FROM liq_zonas WHERE sede_id IS NULL);
+   UPDATE liquidaciones SET zona_id = NULL WHERE zona_id IN (SELECT id FROM liq_zonas WHERE sede_id IS NULL);
+
+   -- Operadores: el nombre y el código son comunes; cada sede elige cuáles usa y qué maneja
+   CREATE TABLE liq_sede_operadores (
+     sede_id         INTEGER NOT NULL REFERENCES sedes(id),
+     operador_id     INTEGER NOT NULL REFERENCES liq_operadores(id),
+     activo          BOOLEAN NOT NULL DEFAULT TRUE,
+     maneja_recaudo  BOOLEAN NOT NULL DEFAULT TRUE,
+     maneja_desglose BOOLEAN NOT NULL DEFAULT TRUE,
+     maneja_veredas  BOOLEAN NOT NULL DEFAULT TRUE,
+     PRIMARY KEY (sede_id, operador_id)
+   );
+   INSERT INTO liq_sede_operadores (sede_id, operador_id, activo, maneja_recaudo, maneja_desglose, maneja_veredas)
+     SELECT s.id, o.id,
+       o.active AND (jsonb_typeof(s.liq_campos->'operadores') IS DISTINCT FROM 'array'
+         OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(s.liq_campos->'operadores') x WHERE x::int = o.id)),
+       o.maneja_recaudo, o.maneja_desglose, o.maneja_veredas
+     FROM sedes s CROSS JOIN liq_operadores o;
+   -- Zonas que quedaron sin sede (instalación sin sedes): no se usan; cada zona es de una sede
+        UPDATE liq_zonas SET active = FALSE WHERE sede_id IS NULL;
+        UPDATE sedes SET liq_campos = liq_campos - 'operadores' WHERE liq_campos ? 'operadores';`,
 ];
 
 async function migrate() {

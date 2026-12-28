@@ -1175,6 +1175,7 @@
     const c = await loadCfg(true);
     const sd = c.sedes.find(x => x.id === S.sede) || c.sedes[0];
     main.innerHTML = sedeBar() + `
+      <p class="muted small" style="margin:0 0 var(--s2)">Configurando <b>${esc(sd.nombre)}</b>. Los cambios de aquí solo afectan a esta sede.</p>
       <div class="cfg">
         <nav class="cfgnav" aria-label="Secciones">${CFG_TABS.map(([k, t, h]) => `<button data-ct="${k}" class="${S.cfgTab === k ? 'on' : ''}"><span><b>${t}</b><small>${h}</small></span></button>`).join('')}</nav>
         <section class="cfgbody" id="cfgb"></section>
@@ -1189,7 +1190,7 @@
     ({ sedes: cfgSedes, form: cfgForm, zonas: cfgZonas, tarifas: cfgTarifas, ops: cfgOps, hora: cfgHora })[S.cfgTab](c, sd, $('cfgb'));
   }
   const camposResumen = (c, sd) => {
-    const cp = sd.campos, ops = c.operadores.filter(o => o.active && (!cp.operadores || cp.operadores.includes(o.id)));
+    const cp = sd.campos, ops = (c.operadores_sede[sd.id] || []).filter(o => o.active && o.activo);
     const on = STD.flatMap(g => g.items).filter(([k]) => k === 'total' || cp[k]).length, tot = STD.flatMap(g => g.items).length;
     const propios = c.extras.filter(x => x.sede_id === sd.id || !x.sede_id).length;
     return { ops, on, tot, propios };
@@ -1203,7 +1204,7 @@
           <header><span class="sic">${I('building-2', 'ic-lg')}</span><div><h3>${esc(x.nombre)}</h3><span class="muted small">${x.mensajeros} mensajero${x.mensajeros === 1 ? '' : 's'}</span></div>${x.id === sd.id ? '<span class="pill p-na">Seleccionada</span>' : ''}</header>
           <label class="sw big"><input type="checkbox" data-act="${x.id}" ${x.liquidacion_activa ? 'checked' : ''}><i></i><span>${x.liquidacion_activa ? 'Los mensajeros la llenan' : 'La llena el liquidador'}</span></label>
           <ul class="sfacts"><li><b>${r.ops.map(o => esc(o.nombre)).join(', ') || '—'}</b><span>Operadores</span></li><li><b>${r.on} de ${r.tot}</b><span>Campos que se piden</span></li><li><b>${r.propios}</b><span>Campos propios</span></li></ul>
-          <div class="actions" style="justify-content:flex-start"><button class="btn sm" data-form="${x.id}">Editar formulario</button><button class="btn sm sec" data-zon="${x.id}">Zonas</button></div>
+          ${x.faltan.length ? `<p class="small muted">Para encender faltan: ${x.faltan.map(esc).join(', ')}.</p>` : ''}<div class="actions" style="justify-content:flex-start"><button class="btn sm" data-form="${x.id}">Editar formulario</button><button class="btn sm sec" data-zon="${x.id}">Zonas</button></div>
         </article>`; }).join('')}</div>`;
     box.querySelectorAll('[data-act]').forEach(cb => cb.onchange = async () => {
       const x = c.sedes.find(y => String(y.id) === cb.dataset.act), on = cb.checked;
@@ -1221,13 +1222,12 @@
   const FORM = { dirty: false, st: null };
   function cfgForm(c, sd, box) {
     const st = FORM.st = JSON.parse(JSON.stringify(sd.campos));
-    const activos = c.operadores.filter(o => o.active);
-    if (!st.operadores) st.operadores = activos.map(o => o.id);
+    const activos = (c.operadores_sede[sd.id] || []).filter(o => o.active && o.activo);
     const extras = () => c.extras.filter(x => x.sede_id === sd.id || !x.sede_id);
     box.innerHTML = `<div class="cfgh"><h2>Formulario de ${esc(sd.nombre)}</h2><p>Prende o apaga lo que se pide. A la derecha ves cómo le queda al mensajero en el celular. Una zona puede tener ajustes propios (en <b>Zonas</b>).</p></div>
       <div class="formgrid">
         <div class="formed">
-          <div class="card"><h3>Operadores de esta sede</h3><div class="optog">${activos.map(o => `<label class="tog"><input type="checkbox" data-fop="${o.id}" ${st.operadores.includes(o.id) ? 'checked' : ''}><span>${esc(o.nombre)}</span></label>`).join('')}</div></div>
+          <div class="card"><h3>Operadores de esta sede</h3><p class="small muted" style="margin:0">${activos.length ? activos.map(o => esc(o.nombre)).join(', ') : 'Ninguno'}. Para cambiarlos usa la sección <b>Operadores</b>.</p></div>
           ${STD.map(g => `<div class="card"><h3>${g.g}</h3>${g.items.map(([k, t, h, fijo]) => `
             <label class="frow ${fijo ? 'fijo' : ''}"><span><b>${t}</b><small>${h}</small></span>${fijo ? '<span class="lock">Siempre</span>' : `<span class="sw"><input type="checkbox" data-fk="${k}" ${st[k] ? 'checked' : ''}><i></i></span>`}</label>
             ${k === 'transferencias' ? `<label class="frow sub ${st.transferencias ? '' : 'dim'}" id="fotoRow"><span><b>Foto del comprobante obligatoria</b><small>Si se apaga, la foto queda opcional</small></span><span class="sw"><input type="checkbox" data-fk="foto_comprobante" ${st.foto_comprobante ? 'checked' : ''}><i></i></span></label>` : ''}`).join('')}</div>`).join('')}
@@ -1240,7 +1240,7 @@
       </div>
       <div class="savebar hidden" id="sbar"><span>Tienes cambios sin guardar</span><span class="grow"></span><button class="btn sm sec" id="sbNo">Descartar</button><button class="btn sm" id="sbOk">Guardar cambios</button></div>`;
     const preview = () => {
-      const ops = activos.filter(o => st.operadores.includes(o.id));
+      const ops = activos;
       const f = (l, k) => `<div class="pf ${k ? 'k-' + k : ''}"><span>${l}</span><i></i></div>`;
       const ex = extras().filter(x => !x.zonas);
       const exZ = extras().filter(x => x.zonas);
@@ -1279,12 +1279,6 @@
     };
     const dirty = () => { FORM.dirty = true; $('sbar').classList.remove('hidden'); preview(); };
     box.querySelectorAll('[data-fk]').forEach(cb => cb.onchange = () => { st[cb.dataset.fk] = cb.checked; if (cb.dataset.fk === 'transferencias') $('fotoRow').classList.toggle('dim', !cb.checked); dirty(); });
-    box.querySelectorAll('[data-fop]').forEach(cb => cb.onchange = () => {
-      const idn = Number(cb.dataset.fop);
-      st.operadores = cb.checked ? [...new Set([...st.operadores, idn])] : st.operadores.filter(x => x !== idn);
-      if (!st.operadores.length) { cb.checked = true; st.operadores = [idn]; return toast('La sede necesita al menos un operador'); }
-      dirty();
-    });
     $('xNew').onclick = () => editExtra(null, sd, c);
     $('sbNo').onclick = () => { FORM.dirty = false; cfgForm(c, sd, box); };
     $('sbOk').onclick = async () => {
@@ -1353,7 +1347,7 @@
       $('zg').innerHTML = list.map(z => {
         const puede = z.sede_id ? true : sup;
         return `<article class="zcard ${z.active ? '' : 'off'}" data-zid="${z.id}">
-          <header><h3 title="${esc(z.nombre)}">${esc(z.nombre)}</h3><span class="zs">${z.sede_id ? 'Solo esta sede' : 'Todas las sedes'}</span></header>
+          <header><h3 title="${esc(z.nombre)}">${esc(z.nombre)}</h3><span class="zs">Solo esta sede</span></header>
           <div class="zmin"><button class="ib big" data-mm="-1" ${puede ? '' : 'disabled'} aria-label="Menos">−</button><div><input type="number" min="0" max="500" value="${z.paqueteo_minimo}" data-min ${puede ? '' : 'disabled'} aria-label="Mínimo de paquetes"><small>paquetes mínimo</small></div><button class="ib big" data-mm="1" ${puede ? '' : 'disabled'} aria-label="Más">+</button></div>
           <footer>${resumenCampos(z)}${extrasDe(z) ? `<span class="zc own">${extrasDe(z)} propio${extrasDe(z) === 1 ? '' : 's'}</span>` : ''}<span class="grow"></span>
             <button class="btn sm sec" data-zc ${puede ? '' : 'disabled title="Solo el administrador general"'}>Campos</button><button class="btn sm sec" data-zm title="Más opciones" ${puede ? '' : 'disabled'}>Más</button></footer>
@@ -1384,8 +1378,8 @@
   }
   /** Ajustes de campos de una zona: cada campo puede ser "como la sede", "sí" o "no". */
   function zonaCampos(z, sd, c, after) {
-    const cur = z.campos || {}, activos = c.operadores.filter(o => o.active);
-    const sedeOps = sd.campos.operadores || activos.map(o => o.id);
+    const cur = z.campos || {}, activos = (c.operadores_sede[sd.id] || []).filter(o => o.active && o.activo);
+    const sedeOps = activos.map(o => o.id);
     const tri = (k, t) => { const v = cur[k] === true ? 'si' : cur[k] === false ? 'no' : 'sede'; const base = sd.campos[k];
       return `<div class="tri"><span><b>${t}</b><small>En la sede: ${base ? 'se pide' : 'no se pide'}</small></span><div class="seg2" data-tri="${k}">${[['sede', 'Como la sede'], ['si', 'Pedir'], ['no', 'No pedir']].map(([o, l]) => `<button type="button" data-v="${o}" class="${v === o ? 'on' : ''}">${l}</button>`).join('')}</div></div>`; };
     const zx = c.extras.filter(x => (x.sede_id === sd.id || !x.sede_id) && (!x.zonas || x.zonas.includes(z.id)));
@@ -1423,58 +1417,67 @@
     const b = modal(`<h2>${isNew ? 'Nueva zona' : esc(z.nombre)}</h2><form id="zfm"><div class="fgrid">
       <label class="f"><span>Nombre</span><input type="text" name="nombre" required maxlength="80" value="${esc(z ? z.nombre : '')}" style="text-transform:uppercase"></label>
       <label class="f"><span>Mínimo de paquetes del día</span><input type="number" name="paqueteo_minimo" required min="0" max="500" value="${z ? z.paqueteo_minimo : 45}"></label>
-      ${isNew ? `<label class="f"><span>¿Para qué sedes?</span><select name="sede_id"><option value="${sd.id}">Solo ${esc(sd.nombre)}</option>${sup ? '<option value="">Todas las sedes</option>' : ''}</select></label>` : ''}
+
       </div>${isNew ? '' : `<label class="frow" style="border:var(--bw) solid var(--line);border-radius:var(--r-field);padding:var(--s2) var(--s3)"><span><b>Zona activa</b><small>Si se desactiva, ya no aparece para elegir</small></span><span class="sw"><input type="checkbox" name="active" ${z.active ? 'checked' : ''}><i></i></span></label>`}
       <div class="actions"><button type="button" class="btn sec" id="zc">Cancelar</button><button class="btn">Guardar</button></div></form>`);
     b.querySelector('#zc').onclick = closeModal;
     b.querySelector('#zfm').onsubmit = async e => {
       e.preventDefault(); const x = A.formData(e.target);
       try {
-        if (isNew) await api('POST', '/api/admin/liq/zonas', { nombre: x.nombre, paqueteo_minimo: Number(x.paqueteo_minimo), sede_id: x.sede_id ? Number(x.sede_id) : null });
+        if (isNew) await api('POST', '/api/admin/liq/zonas', { nombre: x.nombre, paqueteo_minimo: Number(x.paqueteo_minimo), sede_id: sd.id });
         else { const r = await api('PUT', '/api/admin/liq/zonas/' + z.id, { nombre: x.nombre, paqueteo_minimo: Number(x.paqueteo_minimo), active: e.target.active.checked }); if (r.aplicadas) toast(`${r.aplicadas} liquidaciones abiertas tomaron el nuevo mínimo`, 4000); }
         closeModal(); toast('Zona guardada'); S.cfgTab = 'zonas'; config();
       } catch (er) { toast(er.message); }
     };
   }
 
-  // ---------- Tarifas ----------
+  // ---------- Tarifas (de la sede) ----------
   function cfgTarifas(c, sd, box) {
-    const sup = A.meta().usuario.super_admin, TK = Object.keys(c.tarifa_txt);
+    const TK = Object.keys(c.tarifa_txt), hoy = A.meta().hoy.date;
     const ICON = { EXTRA_ESTANDAR: 'package', EXTRA_PRIORITARIO: 'clock', VEREDA: 'map-pin', EXTERNO_RUTA: 'motorbike', EXTERNO_PRIORITARIO: 'banknote' };
-    box.innerHTML = `<div class="cfgh"><h2>Tarifas</h2><p>Lo que se paga por cada paquete extra, vereda o apoyo externo. Son iguales para todas las sedes. Un cambio rige desde la fecha que elijas: las liquidaciones aprobadas nunca cambian.</p></div>
-      <div class="tgrid">${TK.map(k => { const hist = c.tarifas.filter(t => t.codigo === k); const desde = (hist.find(t => t.vigente_desde <= A.meta().hoy.date) || {}).vigente_desde; const futura = hist.find(t => t.vigente_desde > A.meta().hoy.date); return `
-        <article class="tcard"><span class="ti">${I(ICON[k], 'ic-lg')}</span><h3>${esc(c.tarifa_txt[k])}</h3><div class="tv">${pesos(c.tarifas_vigentes[c.tarifa_key[k]])}</div>
-          <small class="muted">${desde ? 'Desde el ' + fF(desde) : ''}</small>${futura ? `<div class="pill p-warn" style="margin-top:var(--s2)">${pesos(futura.valor)} desde el ${fF(futura.vigente_desde)}</div>` : ''}
-          ${sup ? `<button class="btn sm sec" data-tk="${k}">Cambiar</button>` : ''}
+    const vig = (c.tarifas_vigentes || {})[sd.id] || {};
+    box.innerHTML = `<div class="cfgh"><h2>Tarifas de ${esc(sd.nombre)}</h2><p>Lo que se paga por cada paquete extra, vereda o apoyo externo. Cada sede tiene sus propias tarifas. Un cambio rige desde la fecha que elijas: las liquidaciones aprobadas nunca cambian.</p></div>
+      <div class="tgrid">${TK.map(k => { const hist = c.tarifas.filter(t => t.codigo === k && t.sede_id === sd.id); const desde = (hist.find(t => t.vigente_desde <= hoy) || {}).vigente_desde; const futura = hist.find(t => t.vigente_desde > hoy); return `
+        <article class="tcard"><span class="ti">${I(ICON[k], 'ic-lg')}</span><h3>${esc(c.tarifa_txt[k])}</h3><div class="tv">${pesos(vig[c.tarifa_key[k]])}</div>
+          <small class="muted">${desde ? 'Desde el ' + fF(desde) : 'Sin tarifa en esta sede'}</small>${futura ? `<div class="pill p-warn" style="margin-top:var(--s2)">${pesos(futura.valor)} desde el ${fF(futura.vigente_desde)}</div>` : ''}
+          <button class="btn sm sec" data-tk="${k}">Cambiar</button>
           ${hist.length > 1 ? `<details><summary class="small">Historial (${hist.length})</summary><ul class="list small">${hist.map(t => `<li><span>${pesos(t.valor)}</span><span class="muted">${fF(t.vigente_desde)}${t.autor ? ', ' + esc(t.autor.split(' ')[0]) : ''}</span></li>`).join('')}</ul></details>` : ''}
-        </article>`; }).join('')}</div>
-      ${sup ? '' : '<p class="small muted">Solo el administrador general cambia tarifas.</p>'}`;
+        </article>`; }).join('')}</div>`;
     box.querySelectorAll('[data-tk]').forEach(bt => bt.onclick = () => {
-      const k = bt.dataset.tk;
-      const b = modal(`<h2>${I(ICON[k], 'ic-lg')} ${esc(c.tarifa_txt[k])}</h2><form id="tfm"><div class="fgrid">
-        <label class="f"><span>Valor actual</span><input type="text" value="${pesos(c.tarifas_vigentes[c.tarifa_key[k]])}" disabled></label>
+      const k = bt.dataset.tk, actual = vig[c.tarifa_key[k]];
+      const b = modal(`<h2>${I(ICON[k], 'ic-lg')} ${esc(c.tarifa_txt[k])}</h2><p class="muted small" style="margin-top:calc(-1 * var(--s2))">Sede: <b>${esc(sd.nombre)}</b></p><form id="tfm"><div class="fgrid">
+        <label class="f"><span>Valor actual</span><input type="text" value="${pesos(actual)}" disabled></label>
         <label class="f"><span>Nuevo valor</span><input type="text" inputmode="numeric" name="valor" required autofocus></label>
-        <label class="f"><span>Rige desde</span><input type="date" name="vigente_desde" value="${A.meta().hoy.date}" required></label></div>
-        <p class="small muted">Las liquidaciones abiertas desde esa fecha se recalculan con el nuevo valor. Las aprobadas no cambian.</p>
-        <div class="actions"><button type="button" class="btn sec" id="tc">Cancelar</button><button class="btn">Guardar tarifa</button></div></form>`);
+        <label class="f"><span>Rige desde</span><input type="date" name="vigente_desde" value="${hoy}" required></label></div>
+        <p class="small muted">Las liquidaciones abiertas de esta sede desde esa fecha se recalculan con el nuevo valor. Las aprobadas no cambian.</p>
+        <div class="actions"><button type="button" class="btn sec" id="tc">Cancelar</button><button class="btn">Revisar cambio</button></div></form>`);
       const v = b.querySelector('[name=valor]'); v.oninput = () => { const n = parseNum(v.value); if (!isNaN(n) && n >= 1000) v.value = miles(n); };
       b.querySelector('#tc').onclick = closeModal;
       b.querySelector('#tfm').onsubmit = async e => {
-        e.preventDefault(); const val = parseNum(v.value);
+        e.preventDefault(); const val = parseNum(v.value), desde = e.target.vigente_desde.value;
         if (isNaN(val)) return toast('Escribe un valor válido');
-        try { const r = await api('POST', '/api/admin/liq/tarifas', { codigo: k, valor: val, vigente_desde: e.target.vigente_desde.value }); closeModal(); toast(`Tarifa guardada${r.recalculadas ? `, ${r.recalculadas} recalculadas` : ''}`, 3500); S.cfgTab = 'tarifas'; config(); } catch (er) { toast(er.message); }
+        // Antes de guardar: sede, valor anterior, valor nuevo y fecha
+        const ok = await ask({ tone: 'warn', title: `¿Cambiar ${c.tarifa_txt[k]} en ${sd.nombre}?`,
+          message: `Sede: ${sd.nombre}. Valor anterior: ${pesos(actual)}. Valor nuevo: ${pesos(val)}. Rige desde: ${fF(desde)}.`, confirmText: 'Sí, guardar tarifa' });
+        if (!ok) return;
+        try { const r = await api('POST', '/api/admin/liq/tarifas', { sede_id: sd.id, codigo: k, valor: val, vigente_desde: desde }); closeModal(); toast(`Tarifa guardada${r.recalculadas ? `, ${r.recalculadas} recalculadas` : ''}`, 3500); S.cfgTab = 'tarifas'; config(); } catch (er) { toast(er.message); }
       };
     });
   }
 
-  // ---------- Operadores ----------
+  // ---------- Operadores (nombre común; qué usa y cobra cada sede) ----------
   function cfgOps(c, sd, box) {
-    const sup = A.meta().usuario.super_admin;
-    box.innerHTML = `<div class="cfgh"><h2>Operadores</h2><p>Las empresas para las que se entregan paquetes. Cada una define si se cobra dinero, si lleva devueltos/dobles/dejados y si tiene veredas. Qué operadores usa cada sede se elige en <b>Formulario</b>.</p></div>
-      <div class="ogrid">${c.operadores.map(o => `<article class="ocard ${o.active ? '' : 'off'}"><header><h3>${esc(o.nombre)}</h3><code>${esc(o.codigo)}</code></header>
-        <ul class="caps"><li class="${o.maneja_recaudo ? 'y' : 'n'}">${o.maneja_recaudo ? 'Sí' : 'No'} Cobra dinero</li><li class="${o.maneja_desglose ? 'y' : 'n'}">${o.maneja_desglose ? 'Sí' : 'No'} Devueltos / dobles / oficina</li><li class="${o.maneja_veredas ? 'y' : 'n'}">${o.maneja_veredas ? 'Sí' : 'No'} Veredas</li></ul>
-        ${o.active ? '' : '<span class="pill p-na">Inactivo</span>'}${sup ? `<button class="btn sm sec" data-opx="${o.id}">Editar</button>` : ''}</article>`).join('')}
+    const sup = A.meta().usuario.super_admin, ops = (c.operadores_sede || {})[sd.id] || [];
+    const sw = (o, k, t) => `<label class="tog"><input type="checkbox" data-sop="${o.id}" data-k="${k}" ${o[k] ? 'checked' : ''}><span>${t}</span></label>`;
+    box.innerHTML = `<div class="cfgh"><h2>Operadores de ${esc(sd.nombre)}</h2><p>Las empresas para las que se entregan paquetes. El nombre y el código son los mismos en todas las sedes, así cuadran los Excel. Cada sede escoge los suyos y decide si cobra dinero, si lleva devueltos/dobles/dejados y si tiene veredas.</p></div>
+      <div class="ogrid">${ops.map(o => `<article class="ocard ${o.active && o.activo ? '' : 'off'}"><header><h3>${esc(o.nombre)}</h3><code>${esc(o.codigo)}</code></header>
+        <div class="optog">${sw(o, 'activo', 'Usa este operador')}${sw(o, 'maneja_recaudo', 'Cobra dinero')}${sw(o, 'maneja_desglose', 'Devueltos / dobles / oficina')}${sw(o, 'maneja_veredas', 'Veredas')}</div>
+        ${o.active ? '' : '<span class="pill p-na">Inactivo en toda la empresa</span>'}${sup ? `<button class="btn sm sec" data-opx="${o.id}">Editar nombre y código</button>` : ''}</article>`).join('')}
         ${sup ? '<button class="ocard add" id="opNew">Nuevo operador</button>' : ''}</div>`;
+    box.querySelectorAll('[data-sop]').forEach(cb => cb.onchange = async () => {
+      const oid = Number(cb.dataset.sop), k = cb.dataset.k, cur = ops.find(o => o.id === oid), body = { [k]: cb.checked };
+      try { await api('PUT', `/api/admin/liq/sedes/${sd.id}/operadores/${oid}`, body); cur[k] = cb.checked; cur.activo = cur.activo || false; toast('Guardado para ' + sd.nombre); config(); } catch (e) { cb.checked = !cb.checked; toast(e.message); }
+    });
     box.querySelectorAll('[data-opx]').forEach(bt => bt.onclick = () => editOp(c.operadores.find(o => String(o.id) === bt.dataset.opx)));
     if ($('opNew')) $('opNew').onclick = () => editOp(null);
   }
@@ -1485,23 +1488,26 @@
       <label class="f"><span>Nombre</span><input type="text" name="nombre" required maxlength="60" value="${esc(o.nombre || '')}"></label>
       <label class="f"><span>Código (para el Excel)</span><input type="text" name="codigo" required maxlength="30" value="${esc(o.codigo || '')}" style="text-transform:uppercase"></label>
       <label class="f"><span>Orden</span><input type="number" name="orden" value="${o.orden}"></label></div>
-      ${ck('maneja_recaudo', 'Cobra dinero', 'Domicilios, cuotas y transferencias')}${ck('maneja_desglose', 'Devueltos, dobles y dejados', 'Desglose de la planilla')}${ck('maneja_veredas', 'Veredas', 'Entregas en vereda pagadas aparte')}${isNew ? '' : ck('active', 'Activo', 'Si se apaga, deja de pedirse en todas las sedes')}
+      ${isNew ? '' : ck('active', 'Activo', 'Si se apaga, deja de pedirse en todas las sedes')}
       <div class="actions"><button type="button" class="btn sec" id="oc">Cancelar</button><button class="btn">Guardar</button></div></form>`);
     b.querySelector('#oc').onclick = closeModal;
     b.querySelector('#of').onsubmit = async e => {
       e.preventDefault(); const f = e.target;
-      const body = { codigo: f.codigo.value, nombre: f.nombre.value, orden: Number(f.orden.value) || 0, maneja_recaudo: f.maneja_recaudo.checked, maneja_desglose: f.maneja_desglose.checked, maneja_veredas: f.maneja_veredas.checked, active: isNew ? true : f.active.checked };
+      const body = { codigo: f.codigo.value, nombre: f.nombre.value, orden: Number(f.orden.value) || 0, active: isNew ? true : f.active.checked };
       try { await api(isNew ? 'POST' : 'PUT', '/api/admin/liq/operadores' + (isNew ? '' : '/' + o.id), body); closeModal(); toast('Operador guardado'); S.cfgTab = 'ops'; config(); } catch (er) { toast(er.message); }
     };
   }
 
-  // ---------- Horario ----------
+  // ---------- Horario (de la sede) ----------
   function cfgHora(c, sd, box) {
-    const sup = A.meta().usuario.super_admin;
-    box.innerHTML = `<div class="cfgh"><h2>Hora de corte</h2><p>Si el mensajero envía la liquidación después de esta hora, queda marcada como <b>tarde</b> (sale en la hoja, en el informe y en el seguimiento). Aplica a todas las sedes.</p></div>
-      <div class="card hcard"><div class="hbig"><input type="time" id="hc" value="${c.hora_corte}" ${sup ? '' : 'disabled'}><span>Hoy: enviadas después de las <b id="hcTxt">${h12(c.hora_corte)}</b> son tarde.</span></div>
-      ${sup ? '' : '<p class="small muted">Solo el administrador general la cambia.</p>'}</div>`;
-    if (sup) $('hc').onchange = async e => { try { await api('PUT', '/api/admin/liq/hora-corte', { hora_corte: e.target.value }); $('hcTxt').textContent = h12(e.target.value); toast('Hora de corte guardada'); } catch (er) { toast(er.message); } };
+    box.innerHTML = `<div class="cfgh"><h2>Hora de corte de ${esc(sd.nombre)}</h2><p>Si un mensajero de esta sede envía la liquidación después de esta hora, queda marcada como <b>tarde</b> (sale en la hoja, en el informe y en el seguimiento). Cada sede tiene la suya.</p></div>
+      <div class="card hcard"><div class="hbig"><input type="time" id="hc" value="${sd.hora_corte}"><span>Hoy: enviadas después de las <b id="hcTxt">${h12(sd.hora_corte)}</b> son tarde.</span></div></div>`;
+    $('hc').onchange = async e => {
+      const nueva = e.target.value, antes = sd.hora_corte;
+      const ok = await ask({ tone: 'warn', title: `¿Cambiar la hora de corte de ${sd.nombre}?`, message: `Sede: ${sd.nombre}. Pasa de ${h12(antes)} a ${h12(nueva)}. Solo afecta a esta sede.`, confirmText: 'Sí, cambiar' });
+      if (!ok) { e.target.value = antes; return; }
+      try { await api('PUT', `/api/admin/liq/sedes/${sd.id}/hora-corte`, { hora_corte: nueva }); sd.hora_corte = nueva; $('hcTxt').textContent = h12(nueva); toast('Hora de corte guardada'); } catch (er) { e.target.value = antes; toast(er.message); }
+    };
   }
 
   // Cerrar menús al hacer clic fuera; avisar si se sale con cambios sin guardar

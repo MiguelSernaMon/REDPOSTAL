@@ -59,8 +59,17 @@ En el panel, un **interruptor arriba** (🛵 Inspección / 💰 Liquidación) ca
   - **Sedes**: tarjeta por sede con su interruptor “la llenan los mensajeros / la llena el liquidador” y un resumen de su formulario.
   - **Formulario**: qué se pide en cada sede (operadores, devueltos, dobles, dejados, domicilios, cuotas, transferencias, foto obligatoria, veredas, si el mensajero elige zona), con **vista previa del celular** en vivo y barra de “guardar cambios”.
   - **Campos propios**: crea los tuyos (número, dinero, texto o sí/no), obligatorios o no, para todas las zonas o solo algunas; los de dinero pueden **sumar o restar a lo que se le paga** (ej. peajes suma, préstamo resta). Salen en el celular, en la hoja, en el panel lateral, en el historial y en el Excel.
-  - **Zonas**: tarjetas con el mínimo de paquetes y botones − / + que guardan solos; cada zona puede pedir campos distintos a su sede (“como la sede / pedir / no pedir” y sus propios operadores).
-  - **Tarifas**, **Operadores** y **Horario** (hora de corte) en tarjetas.
+  - **Zonas**: tarjetas con el mínimo de paquetes y botones − / + que guardan solos; cada zona pertenece a **una sola sede** y puede pedir campos distintos a su sede (“como la sede / pedir / no pedir” y sus propios operadores).
+  - **Tarifas**: cada sede tiene las suyas, con historial y fecha de vigencia. Antes de guardar se muestra la sede, el valor anterior, el nuevo y desde cuándo rige.
+  - **Operadores**: el nombre y el código son comunes a todas las sedes (para que los Excel cuadren). Cada sede escoge cuáles usa y si para cada uno cobra dinero, lleva devueltos/dobles/dejados y tiene veredas.
+  - **Horario**: la hora de corte es de cada sede.
+  - Arriba de la configuración siempre se ve **qué sede se está configurando**.
+
+**Separación por sede** (cambiar algo en una sede no afecta a otra):
+- Zonas, tarifas, hora de corte, operadores y campos propios son de la sede. Los administradores de sede cambian solo sus sedes; el administrador general cambia todas.
+- **Crear una sede** permite empezar vacía o **copiar la configuración de otra sede**: antes de crear se muestra qué se copia (zonas, tarifas con su historial, operadores, campos propios y hora de corte). No se copian mensajeros ni liquidaciones.
+- **No se puede activar** la liquidación de una sede sin zonas, sin tarifas o sin operadores: el sistema dice qué falta.
+- Migración `9` (no modifica las anteriores): copia las zonas, tarifas, hora de corte y campos de la configuración compartida a cada sede; las liquidaciones, mensajeros y campos propios quedan conectados a la zona de su sede. Las liquidaciones aprobadas no cambian ni un peso (se verificó comparando todos los totales antes y después).
 
 **Mensajero**: si su sede la tiene encendida, ve 💰 Liquidación junto a la inspección, solo con los campos de su sede; autoguardado, funciona sin señal y muestra en vivo cuánto le pagan y cuánto entrega.
 
@@ -172,11 +181,3 @@ src/routes-liq-*.js      API de liquidación (mensajero y administrador)
 test/                    pruebas del motor contra jornadas reales
 public/                  login, formulario móvil (m.*, liq-m.js) y panel (admin.*, liq-admin.js)
 ```
-
-## Rediseño visual (rama `rediseno-visual`)
-
-- Logos: `public/logo-horizontal.png` en el ingreso y `public/logo-rpp.png` en las cabeceras; en noche se invierten.
-- Impresos: una página por documento en carta, fondo blanco, encabezado repetido en cada página (`public/print.css`).
-- Celular: botones de 48 px o más, Cumple / No cumple / No aplica con texto, ícono y color (`public/m.js`, `public/liq-m.js`).
-- Pruebas: `npm test` (motor de liquidación) y `npm run contrast` (contraste en claro y noche).
-- Detalles de diseño en `DESIGN.md`.

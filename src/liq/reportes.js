@@ -30,8 +30,8 @@ function aTiempo(l, corte) {
 // =====================================================================
 async function hoja(sedeId, fecha) {
   const sede = await sedeInfo(sedeId);
-  const settings = await getSettings();
-  const opsRaw = await S.operadoresSede(sede.campos);
+  const settings = await S.ajustesSede(sedeId);
+  const opsRaw = await S.operadoresSede(sedeId, sede.campos);
   const ops = opsRaw.map(o => ({ id: o.id, codigo: o.codigo, nombre: o.nombre, campos: S.opCampos(o, sede.campos) }));
   const zonas = await S.zonasPara(sedeId);
   const { rows: zc } = await q(`SELECT id, campos FROM liq_zonas WHERE campos IS NOT NULL`);
@@ -110,7 +110,7 @@ async function hoja(sedeId, fecha) {
   return {
     fecha, sede, laborable, festivo: T.holidayName(fecha), hora_corte: settings.liq_hora_corte, hoy: T.today(),
     operadores: ops, filas, sin_liquidacion: sinLiq,
-    zonas: zonas.map(z => ({ ...z, campos_op: camposZona(z.id) })), campos_sede_op: camposZona(null), extras, tarifas: await S.tarifasPara(fecha),
+    zonas: zonas.map(z => ({ ...z, campos_op: camposZona(z.id) })), campos_sede_op: camposZona(null), extras, tarifas: await S.tarifasPara(fecha, sedeId),
     esquemas: Object.entries(ESQUEMAS).map(([k, v]) => ({ valor: k, ...v })), canales: S.CANALES, novedades: NOVEDADES,
     resumen: {
       mensajeros: users.length, lineas: vivas.length, faltan, excusas: sinLiq.filter(u => u.novedad).length,
@@ -128,7 +128,7 @@ async function hoja(sedeId, fecha) {
 // Base común para historial, informe y seguimiento
 // =====================================================================
 async function base(sedeId, from, to) {
-  const settings = await getSettings();
+  const settings = await S.ajustesSede(sedeId);
   const [{ rows: liqs }, { rows: users }, { rows: novs }] = await Promise.all([
     q(`SELECT l.id, l.user_id, l.fecha, l.linea, l.estado, l.esquema, l.zona_nombre, l.semaforo, l.alertas, l.resultado, l.enviada_at, l.created_by, l.otros_pagos
        FROM liquidaciones l WHERE l.sede_id=$1 AND l.fecha BETWEEN $2 AND $3 ORDER BY l.fecha`, [sedeId, from, to]),

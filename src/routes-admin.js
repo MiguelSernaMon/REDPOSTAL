@@ -9,6 +9,7 @@ const { ownPhotos } = require('./fotos');
 const { CHECKS } = require('./checks');
 const { exportXlsx } = require('./export');
 const { changePassword } = require('./auth');
+const S = require('./liq/service');
 
 const r = express.Router();
 const s = (v, max = 200) => (v == null ? null : String(v).trim().slice(0, max) || null);
@@ -76,11 +77,17 @@ r.get('/sedes', async (req, res) => res.json(await sedesVisibles(req, false)));
 r.post('/sedes', superOnly, async (req, res) => {
   const p = sedePayload(req.body || {});
   if (!p.nombre) return res.status(400).json({ error: 'El nombre de la sede es obligatorio' });
+  // Copiar configuración de otra sede (zonas, tarifas, operadores, campos, hora). Si no, empieza vacía.
+  const copiarDe = id((req.body || {}).copiar_de);
   try {
     const { rows } = await q(`INSERT INTO sedes (nombre, codigo, ciudad, direccion, telefono, email, responsable, hora_limite)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`, [p.nombre, p.codigo, p.ciudad, p.direccion, p.telefono, p.email, p.responsable, p.hora_limite]);
-    audit(req.user.id, 'sede_creada', { id: rows[0].id, nombre: p.nombre });
-    res.status(201).json(rows[0]);
+    const nueva = rows[0];
+    // Operadores: la sede nueva empieza sin usar ninguno (cada sede escoge los suyos)
+    await q(`INSERT INTO liq_sede_operadores (sede_id, operador_id, activo) SELECT $1, id, FALSE FROM liq_operadores ON CONFLICT DO NOTHING`, [nueva.id]);
+    if (copiarDe) await S.copiarConfig(copiarDe, nueva.id, { userId: req.user.id });
+    audit(req.user.id, 'sede_creada', { id: nueva.id, nombre: p.nombre, copiada_de: copiarDe || null });
+    res.status(201).json(nueva);
   } catch (e) {
     if (e.code === '23505') return res.status(409).json({ error: 'Ya existe una sede con ese nombre' });
     throw e;
@@ -264,7 +271,8 @@ async function guardarLiqDefaults(uid, b) {
   if (b.liq_esquema === undefined && b.liq_zona_id === undefined) return;
   const esq = ESQ.includes(b.liq_esquema) ? b.liq_esquema : null;
   const zona = id(b.liq_zona_id);
-  await q(`UPDATE users SET liq_esquema=$2, liq_zona_id=(SELECT id FROM liq_zonas WHERE id=$3) WHERE id=$1`, [uid, esq, zona]);
+  // La zona tiene que ser de la sede del mensajero
+  await q(`UPDATE users SET liq_esquema=$2, liq_zona_id=(SELECT z.id FROM liq_zonas z JOIN users u ON u.id=$1 WHERE z.id=$3 AND z.sede_id=u.sede_id) WHERE id=$1`, [uid, esq, zona]);
 }
 
 /** Foto subida por este admin (o que ya era del usuario). */

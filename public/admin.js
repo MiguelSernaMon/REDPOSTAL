@@ -164,7 +164,7 @@
   let liqScript = null;
   function liquidacion(view) {
     if (!liqScript) liqScript = new Promise((res, rej) => {
-      const sc = document.createElement('script'); sc.src = '/liq-admin.js?v=12';
+      const sc = document.createElement('script'); sc.src = '/liq-admin.js?v=13';
       sc.onload = res; sc.onerror = () => { liqScript = null; rej(new Error('No se pudo cargar el módulo de liquidación')); };
       document.body.appendChild(sc);
     });
@@ -1054,13 +1054,32 @@
         <label class="f"><span>Hora límite propia (vacío = general ${h12(META.settings.hora_limite)})</span><input type="time" name="hora_limite" value="${v('hora_limite')}"></label>
       </div>
       ${!isNew && sup ? `<label style="display:flex;gap:var(--s2);align-items:center;margin:var(--s2) 0"><input type="checkbox" name="active" ${x.active ? 'checked' : ''}> Sede activa</label>` : ''}
+      ${isNew && sup ? `<fieldset style="border:var(--bw) solid var(--line);border-radius:var(--r-field);padding:var(--s3);margin:var(--s2) 0"><legend>Configuración de liquidación</legend>
+        <label class="exo"><input type="radio" name="modo" value="vacia" checked><span>Empezar vacía</span></label>
+        <label class="exo"><input type="radio" name="modo" value="copiar"><span>Copiar configuración de otra sede</span></label>
+        <div id="cpyBox" class="hidden" style="margin-top:var(--s2)"><label class="f"><span>Copiar de</span><select name="copiar_de">${META.sedes.filter(x => x.active).map(x => `<option value="${x.id}">${esc(x.nombre)}</option>`).join('')}</select></label>
+        <p class="small muted">Se copian zonas con sus mínimos y campos, tarifas con su historial, operadores, campos propios y la hora de corte. No se copian mensajeros ni liquidaciones.</p></div></fieldset>` : ''}
       <div class="actions">${!isNew && sup ? '<button type="button" class="btn sm danger" id="delS">Borrar sede</button><span style="flex:1"></span>' : ''}
         <button type="button" class="btn sec" id="cS">Cancelar</button><button class="btn">${isNew ? 'Crear sede' : 'Guardar'}</button></div></form>`);
     b.querySelector('#cS').onclick = closeModal;
+    if (isNew && sup) b.querySelectorAll('[name=modo]').forEach(r => r.onchange = () => b.querySelector('#cpyBox').classList.toggle('hidden', r.value !== 'copiar'));
     b.querySelector('#sdf').onsubmit = async e => {
       e.preventDefault();
       const data = formData(e.target);
       if (!isNew && sup) data.active = e.target.active.checked;
+      const copiar = isNew && sup && e.target.modo && e.target.modo.value === 'copiar';
+      delete data.modo;
+      if (!copiar) delete data.copiar_de;
+      if (copiar) {
+        const de = Number(data.copiar_de), origen = META.sedes.find(x => x.id === de);
+        let pv;
+        try { pv = await api('GET', '/api/admin/liq/origen-preview?desde=' + de); } catch (er) { return toast(er.message, 4500); }
+        const nombres = [...pv.zonas_nuevas, ...pv.zonas_existentes];
+        const ok = await ask({ tone: 'info', title: `¿Copiar la configuración de ${origen ? origen.nombre : 'la sede'}?`,
+          message: `Se crearán ${nombres.length} zona${nombres.length === 1 ? '' : 's'} (${nombres.slice(0, 8).join(', ')}${nombres.length > 8 ? '…' : ''}), ${pv.tarifas} tarifas con su historial, ${pv.operadores} operadores, ${pv.campos_extra} campos propios y la hora de corte ${h12(pv.hora_corte.despues)}. Después puedes cambiar cada cosa solo en la sede nueva.`,
+          confirmText: 'Sí, crear y copiar' });
+        if (!ok) return;
+      }
       try {
         if (isNew) await api('POST', '/api/admin/sedes', data); else await api('PUT', '/api/admin/sedes/' + x.id, data);
         closeModal(); toast(isNew ? 'Sede creada' : 'Sede actualizada'); await reloadMeta(); after && after();

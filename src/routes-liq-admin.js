@@ -25,54 +25,76 @@ async function own(req, res) {
 
 // ---------- Configuración ----------
 r.get('/config', async (req, res) => {
-  const settings = await getSettings();
   const p = [];
-  const [{ rows: operadores }, { rows: zonas }, { rows: tarifas }, { rows: sedes }] = await Promise.all([
-    q(`SELECT * FROM liq_operadores ORDER BY active DESC, orden, id`),
-    q(`SELECT z.*, s.nombre AS sede FROM liq_zonas z LEFT JOIN sedes s ON s.id=z.sede_id
-       WHERE (z.sede_id IS NULL${req.allowed ? ' OR z.sede_id = ANY($1::int[])' : ' OR true'}) ORDER BY z.active DESC, z.nombre`, req.allowed ? [req.allowed] : []),
-    q(`SELECT t.*, u.full_name AS autor FROM liq_tarifas t LEFT JOIN users u ON u.id=t.created_by ORDER BY codigo, vigente_desde DESC`),
-    q(`SELECT s.id, s.nombre, s.liquidacion_activa, s.liq_campos, (SELECT count(*) FROM users u WHERE u.sede_id=s.id AND u.role='mensajero' AND u.active AND u.deleted_at IS NULL) AS mensajeros
-       FROM sedes s WHERE s.active${sedeSql('s.id', req.allowed, p)} ORDER BY s.nombre`, p),
+  const [{ rows: operadores }, { rows: zonas }, { rows: tarifas }, { rows: sedes }, { rows: extras }] = await Promise.all([
+    q(`SELECT id, codigo, nombre, orden, active FROM liq_operadores ORDER BY active DESC, orden, id`),
+    q(`SELECT z.*, s.nombre AS sede FROM liq_zonas z JOIN sedes s ON s.id=z.sede_id
+       WHERE z.sede_id IS NOT NULL${sedeSql('z.sede_id', req.allowed, p)} ORDER BY z.active DESC, z.nombre`, p),
+    q(`SELECT t.*, s.nombre AS sede, u.full_name AS autor FROM liq_tarifas t JOIN sedes s ON s.id=t.sede_id LEFT JOIN users u ON u.id=t.created_by
+       WHERE true${sedeSql('t.sede_id', req.allowed, [])} ORDER BY t.sede_id, t.codigo, t.vigente_desde DESC`),
+    q(`SELECT s.id, s.nombre, s.liquidacion_activa, s.liq_campos, s.liq_hora_corte, (SELECT count(*) FROM users u WHERE u.sede_id=s.id AND u.role='mensajero' AND u.active AND u.deleted_at IS NULL) AS mensajeros
+       FROM sedes s WHERE s.active${sedeSql('s.id', req.allowed, [])} ORDER BY s.nombre`),
+    q(`SELECT * FROM liq_campos_extra WHERE active AND sede_id IS NOT NULL${sedeSql('sede_id', req.allowed, [])} ORDER BY sede_id, orden, id`),
   ]);
-  sedes.forEach(x => { x.campos = S.camposSede(x.liq_campos); delete x.liq_campos; });
-  const px = [];
-  const { rows: extras } = await q(`SELECT * FROM liq_campos_extra WHERE active AND (sede_id IS NULL${req.allowed ? ' OR sede_id = ANY($1::int[])' : ' OR true'}) ORDER BY orden, id`, req.allowed ? [req.allowed] : px);
+  // Cada sede lleva su configuración: hora de corte, operadores que usa y lo que le falta para activar
+  const operadoresSede = {}, vigentes = {};
+  for (const x of sedes) {
+    x.campos = S.camposSede(x.liq_campos); delete x.liq_campos;
+    x.hora_corte = x.liq_hora_corte; delete x.liq_hora_corte;
+    x.faltan = await S.faltantesLiq(x.id);
+    operadoresSede[x.id] = await S.opsDeSede(x.id);
+    vigentes[x.id] = await S.tarifasPara(T.today(), x.id);
+  }
   res.json({
-    operadores, zonas, sedes, extras, tipos_extra: S.TIPOS_EXTRA, campos_def: S.CAMPOS_DEF, hora_corte: settings.liq_hora_corte,
-    tarifas_vigentes: await S.tarifasPara(T.today()), tarifas, tarifa_txt: S.TARIFA_TXT, tarifa_key: S.TARIFA_KEY,
+    operadores, zonas, sedes, extras, tarifas, operadores_sede: operadoresSede, tarifas_vigentes: vigentes,
+    tipos_extra: S.TIPOS_EXTRA, campos_def: S.CAMPOS_DEF, tarifa_txt: S.TARIFA_TXT, tarifa_key: S.TARIFA_KEY,
     esquemas: Object.entries(S.ESQUEMAS).map(([k, v]) => ({ valor: k, ...v })), canales: S.CANALES,
   });
 });
 
+/** Sede de la configuración: la pedida, con acceso. Cada cambio dice de qué sede es. */
+function sedeDeCfg(req, res, sid) {
+  if (!sid) { res.status(400).json({ error: 'Elige la sede' }); return false; }
+  if (!canSede(req, sid)) { res.status(403).json({ error: 'No tienes acceso a esa sede' }); return false; }
+  return true;
+}
+
 r.put('/sedes/:id', async (req, res) => {
   const sid = id(req.params.id);
-  if (!canSede(req, sid)) return res.status(403).json({ error: 'No tienes acceso a esa sede' });
+  if (!sedeDeCfg(req, res, sid)) return;
   const activa = !!(req.body || {}).activa;
+  if (activa) {
+    const faltan = await S.faltantesLiq(sid);
+    if (faltan.length) return res.status(400).json({ error: 'Para activar faltan: ' + faltan.join('; ') + '.', faltan });
+  }
   await q(`UPDATE sedes SET liquidacion_activa=$2, updated_at=now() WHERE id=$1`, [sid, activa]);
   audit(req.user.id, activa ? 'liq_activada' : 'liq_desactivada', { sede_id: sid });
   res.json({ ok: true });
 });
 
-r.put('/hora-corte', superOnly, async (req, res) => {
+r.put('/sedes/:id/hora-corte', async (req, res) => {
+  const sid = id(req.params.id);
+  if (!sedeDeCfg(req, res, sid)) return;
   const h = (req.body || {}).hora_corte;
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(h || '')) return res.status(400).json({ error: 'Hora inválida' });
-  const cur = await getSettings();
-  await saveSettings({ ...cur, liq_hora_corte: h });
-  res.json({ ok: true });
+  const { rows: [antes] } = await q(`SELECT liq_hora_corte AS h, nombre FROM sedes WHERE id=$1`, [sid]);
+  await q(`UPDATE sedes SET liq_hora_corte=$2, updated_at=now() WHERE id=$1`, [sid, h]);
+  audit(req.user.id, 'liq_hora_corte', { sede_id: sid, antes: antes.h, despues: h });
+  res.json({ ok: true, sede: antes.nombre, antes: antes.h, despues: h });
 });
 
+// Operadores: el nombre y el código son comunes (para que los Excel coincidan)
 function opPayload(b) {
   return { codigo: s(b.codigo, 30) && s(b.codigo, 30).toUpperCase().replace(/\s+/g, '_'), nombre: s(b.nombre, 60),
-    maneja_recaudo: b.maneja_recaudo !== false, maneja_desglose: b.maneja_desglose !== false, maneja_veredas: b.maneja_veredas !== false,
     orden: Number.isInteger(Number(b.orden)) ? Number(b.orden) : 0 };
 }
 r.post('/operadores', superOnly, async (req, res) => {
   const p = opPayload(req.body || {});
   if (!p.codigo || !p.nombre) return res.status(400).json({ error: 'Escribe código y nombre' });
   try {
-    const { rows: [o] } = await q(`INSERT INTO liq_operadores (codigo, nombre, maneja_recaudo, maneja_desglose, maneja_veredas, orden) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
-      [p.codigo, p.nombre, p.maneja_recaudo, p.maneja_desglose, p.maneja_veredas, p.orden]);
+    const { rows: [o] } = await q(`INSERT INTO liq_operadores (codigo, nombre, orden) VALUES ($1,$2,$3) RETURNING *`, [p.codigo, p.nombre, p.orden]);
+    // Cada sede decide si lo usa: empieza apagado en todas
+    await q(`INSERT INTO liq_sede_operadores (sede_id, operador_id, activo) SELECT id, $1, FALSE FROM sedes WHERE active`, [o.id]);
     audit(req.user.id, 'liq_operador_creado', o); res.status(201).json(o);
   } catch (e) { if (e.code === '23505') return res.status(409).json({ error: 'Ya existe un operador con ese código' }); throw e; }
 });
@@ -80,29 +102,74 @@ r.put('/operadores/:id', superOnly, async (req, res) => {
   const p = opPayload(req.body || {});
   if (!p.codigo || !p.nombre) return res.status(400).json({ error: 'Escribe código y nombre' });
   try {
-    const { rows: [o] } = await q(`UPDATE liq_operadores SET codigo=$2, nombre=$3, maneja_recaudo=$4, maneja_desglose=$5, maneja_veredas=$6, orden=$7, active=$8 WHERE id=$1 RETURNING *`,
-      [id(req.params.id), p.codigo, p.nombre, p.maneja_recaudo, p.maneja_desglose, p.maneja_veredas, p.orden, (req.body || {}).active !== false]);
+    const { rows: [o] } = await q(`UPDATE liq_operadores SET codigo=$2, nombre=$3, orden=$4, active=$5 WHERE id=$1 RETURNING *`,
+      [id(req.params.id), p.codigo, p.nombre, p.orden, (req.body || {}).active !== false]);
     if (!o) return res.status(404).json({ error: 'Operador no encontrado' });
     audit(req.user.id, 'liq_operador_editado', o); res.json(o);
   } catch (e) { if (e.code === '23505') return res.status(409).json({ error: 'Ya existe un operador con ese código' }); throw e; }
+});
+// Lo que hace un operador en una sede: si lo usa, si cobra dinero, si lleva desglose y si tiene veredas
+r.put('/sedes/:sid/operadores/:oid', async (req, res) => {
+  const sid = id(req.params.sid), oid = id(req.params.oid);
+  if (!sedeDeCfg(req, res, sid)) return;
+  const b = req.body || {};
+  const flag = (v, d) => (typeof v === 'boolean' ? v : d);
+  const { rows: [cur] } = await q(`SELECT activo, maneja_recaudo, maneja_desglose, maneja_veredas FROM liq_sede_operadores WHERE sede_id=$1 AND operador_id=$2`, [sid, oid]);
+  const v = { activo: flag(b.activo, cur ? cur.activo : false), maneja_recaudo: flag(b.maneja_recaudo, cur ? cur.maneja_recaudo : true),
+    maneja_desglose: flag(b.maneja_desglose, cur ? cur.maneja_desglose : true), maneja_veredas: flag(b.maneja_veredas, cur ? cur.maneja_veredas : true) };
+  const { rows: [op] } = await q(`SELECT id FROM liq_operadores WHERE id=$1`, [oid]);
+  if (!op) return res.status(404).json({ error: 'Operador no encontrado' });
+  await q(`INSERT INTO liq_sede_operadores (sede_id, operador_id, activo, maneja_recaudo, maneja_desglose, maneja_veredas) VALUES ($1,$2,$3,$4,$5,$6)
+    ON CONFLICT (sede_id, operador_id) DO UPDATE SET activo=$3, maneja_recaudo=$4, maneja_desglose=$5, maneja_veredas=$6`, [sid, oid, v.activo, v.maneja_recaudo, v.maneja_desglose, v.maneja_veredas]);
+  // Las liquidaciones abiertas de esa sede se recalculan con la nueva configuración
+  const { rows } = await q(`SELECT id FROM liquidaciones WHERE sede_id=$1 AND estado IN ('EN_DILIGENCIAMIENTO','ENVIADA','OBSERVADA')`, [sid]);
+  for (const x of rows) await S.recalcular(x.id);
+  audit(req.user.id, 'liq_operador_sede', { sede_id: sid, operador_id: oid, ...v });
+  res.json({ ok: true, recalculadas: rows.length });
+});
+
+// Copiar la configuración de otra sede: vista previa y confirmación
+function copiaPermitida(req, res, destino, origen) {
+  if (!sedeDeCfg(req, res, destino)) return false;
+  if (!origen || origen === destino) { res.status(400).json({ error: 'Elige otra sede de la que copiar' }); return false; }
+  if (!canSede(req, origen)) { res.status(403).json({ error: 'No tienes acceso a la sede de origen' }); return false; }
+  return true;
+}
+r.get('/origen-preview', superOnly, async (req, res) => {
+  const origen = id(req.query.desde);
+  if (!origen || !canSede(req, origen)) return res.status(400).json({ error: 'Elige la sede de la que copiar' });
+  res.json(await S.previewCopia(origen, null));
+});
+r.get('/sedes/:id/copia-preview', async (req, res) => {
+  const destino = id(req.params.id), origen = id(req.query.desde);
+  if (!copiaPermitida(req, res, destino, origen)) return;
+  res.json(await S.previewCopia(origen, destino));
+});
+r.post('/sedes/:id/copiar', async (req, res) => {
+  const destino = id(req.params.id), origen = id((req.body || {}).desde);
+  if (!copiaPermitida(req, res, destino, origen)) return;
+  if ((req.body || {}).confirmar !== true) return res.status(400).json({ error: 'Confirma la copia después de revisar la vista previa' });
+  await S.copiarConfig(origen, destino, { userId: req.user.id });
+  audit(req.user.id, 'liq_copia_config', { desde: origen, hacia: destino });
+  res.json({ ok: true });
 });
 
 r.post('/zonas', async (req, res) => {
   const b = req.body || {};
   const nombre = s(b.nombre, 80), min = Number(b.paqueteo_minimo), sede = id(b.sede_id);
   if (!nombre || !Number.isInteger(min) || min < 0 || min > 500) return res.status(400).json({ error: 'Escribe el nombre y un mínimo de paquetes válido' });
-  if (!sede && !req.user.super_admin) return res.status(403).json({ error: 'Elige la sede de la zona' });
-  if (sede && !canSede(req, sede)) return res.status(403).json({ error: 'No tienes acceso a esa sede' });
+  if (!sede) return res.status(400).json({ error: 'Elige la sede de la zona' });
+  if (!sedeDeCfg(req, res, sede)) return;
   try {
     const { rows: [z] } = await q(`INSERT INTO liq_zonas (nombre, sede_id, paqueteo_minimo) VALUES ($1,$2,$3) RETURNING *`, [nombre.toUpperCase(), sede, min]);
     audit(req.user.id, 'liq_zona_creada', z); res.status(201).json(z);
-  } catch (e) { if (e.code === '23505') return res.status(409).json({ error: 'Ya existe esa zona' }); throw e; }
+  } catch (e) { if (e.code === '23505') return res.status(409).json({ error: 'Ya existe esa zona en esta sede' }); throw e; }
 });
 // Cambiar el mínimo de una zona aplica a las líneas abiertas de hoy en adelante (las aprobadas no cambian, R-03)
 r.put('/zonas/:id', async (req, res) => {
   const zid = id(req.params.id);
   const { rows: [cur] } = await q(`SELECT * FROM liq_zonas WHERE id=$1`, [zid]);
-  if (!cur || (cur.sede_id ? !canSede(req, cur.sede_id) : !req.user.super_admin)) return res.status(403).json({ error: 'No puedes editar esta zona' });
+  if (!cur || !canSede(req, cur.sede_id)) return res.status(403).json({ error: 'No puedes editar esta zona' });
   const b = req.body || {};
   const nombre = s(b.nombre, 80) || cur.nombre, min = b.paqueteo_minimo === undefined ? cur.paqueteo_minimo : Number(b.paqueteo_minimo);
   // Ajustes de campos de la zona: null = igual a la sede; objeto con true/false por campo
@@ -146,11 +213,12 @@ function extraPayload(b) {
     orden: Number.isInteger(Number(b.orden)) ? Number(b.orden) : 0, sede_id: id(b.sede_id),
   };
 }
-const puedeExtra = (req, sedeId) => (sedeId ? canSede(req, sedeId) : !!req.user.super_admin);
+const puedeExtra = (req, sedeId) => !!sedeId && canSede(req, sedeId);
 r.post('/campos-extra', async (req, res) => {
   const p = extraPayload(req.body || {});
   if (!p.nombre) return res.status(400).json({ error: 'Escribe el nombre del campo' });
-  if (!puedeExtra(req, p.sede_id)) return res.status(403).json({ error: p.sede_id ? 'No tienes acceso a esa sede' : 'Solo el administrador general crea campos para todas las sedes' });
+  if (!p.sede_id) return res.status(400).json({ error: 'Elige la sede del campo: cada campo es de una sede' });
+  if (!puedeExtra(req, p.sede_id)) return res.status(403).json({ error: 'No tienes acceso a esa sede' });
   const { rows: [x] } = await q(`INSERT INTO liq_campos_extra (sede_id, nombre, tipo, efecto, obligatorio, ayuda, zonas, orden) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
     [p.sede_id, p.nombre, p.tipo, p.efecto, p.obligatorio, p.ayuda, p.zonas, p.orden]);
   audit(req.user.id, 'liq_campo_creado', x);
@@ -177,17 +245,19 @@ r.delete('/campos-extra/:id', async (req, res) => {
   res.json({ ok: true });
 });
 
-r.post('/tarifas', superOnly, async (req, res) => {
+r.post('/tarifas', async (req, res) => {
   const b = req.body || {};
-  const valor = Number(b.valor);
+  const valor = Number(b.valor), sede = id(b.sede_id);
   if (!S.TARIFA_KEY[b.codigo] || !Number.isInteger(valor) || valor < 0 || valor > 10e6 || !T.isDate(b.vigente_desde))
     return res.status(400).json({ error: 'Revisa la tarifa, el valor y la fecha desde la que rige' });
-  await q(`INSERT INTO liq_tarifas (codigo, valor, vigente_desde, created_by) VALUES ($1,$2,$3,$4)
-    ON CONFLICT (codigo, vigente_desde) DO UPDATE SET valor=$2, created_by=$4, created_at=now()`, [b.codigo, valor, b.vigente_desde, req.user.id]);
-  // Las liquidaciones abiertas de esas fechas toman la nueva tarifa al recalcular
-  const { rows } = await q(`SELECT id FROM liquidaciones WHERE fecha >= $1 AND estado IN ('EN_DILIGENCIAMIENTO','ENVIADA','OBSERVADA')`, [b.vigente_desde]);
+  if (!sedeDeCfg(req, res, sede)) return;
+  const { rows: [antes] } = await q(`SELECT valor FROM liq_tarifas WHERE sede_id=$1 AND codigo=$2 AND vigente_desde=$3`, [sede, b.codigo, b.vigente_desde]);
+  await q(`INSERT INTO liq_tarifas (sede_id, codigo, valor, vigente_desde, created_by) VALUES ($1,$2,$3,$4,$5)
+    ON CONFLICT (sede_id, codigo, vigente_desde) DO UPDATE SET valor=$3, created_by=$5, created_at=now()`, [sede, b.codigo, valor, b.vigente_desde, req.user.id]);
+  // Solo las liquidaciones abiertas de esa sede y esas fechas toman la nueva tarifa
+  const { rows } = await q(`SELECT id FROM liquidaciones WHERE sede_id=$1 AND fecha >= $2 AND estado IN ('EN_DILIGENCIAMIENTO','ENVIADA','OBSERVADA')`, [sede, b.vigente_desde]);
   for (const x of rows) await S.recalcular(x.id);
-  audit(req.user.id, 'liq_tarifa', { codigo: b.codigo, valor, desde: b.vigente_desde });
+  audit(req.user.id, 'liq_tarifa', { sede_id: sede, codigo: b.codigo, antes: antes ? antes.valor : null, valor, desde: b.vigente_desde });
   res.json({ ok: true, recalculadas: rows.length });
 });
 
@@ -261,10 +331,7 @@ r.put('/sedes/:id/campos', async (req, res) => {
   if (!canSede(req, sid)) return res.status(403).json({ error: 'No tienes acceso a esa sede' });
   const b = req.body || {}, c = {};
   for (const k of Object.keys(S.CAMPOS_DEF)) if (k !== 'operadores') c[k] = b[k] !== false;
-  const { rows: ops } = await q(`SELECT id FROM liq_operadores WHERE active`);
-  c.operadores = Array.isArray(b.operadores) ? b.operadores.map(Number).filter(x => ops.some(o => o.id === x)) : null;
-  if (c.operadores && !c.operadores.length) return res.status(400).json({ error: 'Deja al menos un operador' });
-  if (c.operadores && c.operadores.length === ops.length) c.operadores = null;
+  // Los operadores no se guardan aquí: cada sede los escoge en liq_sede_operadores (Configuración → Operadores)
   await q(`UPDATE sedes SET liq_campos=$2, updated_at=now() WHERE id=$1`, [sid, JSON.stringify(c)]);
   // Las liquidaciones abiertas de esa sede se recalculan con los campos nuevos
   const { rows } = await q(`SELECT id FROM liquidaciones WHERE sede_id=$1 AND estado IN ('EN_DILIGENCIAMIENTO','ENVIADA','OBSERVADA')`, [sid]);
