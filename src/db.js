@@ -28,6 +28,10 @@ const DEFAULT_SETTINGS = {
   dias_no_laborales: [],         // fechas adicionales sin operación
   dias_aviso_docs: 30,           // aviso de documentos por vencer
   dias_compromiso_menor: 3,      // plazo por defecto para hallazgos menores
+  foto_moto_obligatoria: true,   // la inspección exige foto de la moto
+  selfie_obligatoria: true,      // la inspección exige foto del mensajero
+  meses_fotos: 4,                // borrar fotos de inspecciones más viejas que N meses (0 = nunca)
+  liq_hora_corte: '20:00',       // liquidación: enviada después de esta hora = alerta A-11
 };
 
 // Migraciones versionadas. Agregue nuevas al final, nunca edite las existentes.
@@ -118,6 +122,295 @@ const MIGRATIONS = [
      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
    );
    CREATE INDEX audit_log_created_idx ON audit_log (created_at);`,
+
+  // 2. Sedes: cada mensajero pertenece a una sede; los admins pueden tener una o varias.
+  `CREATE TABLE sedes (
+     id          SERIAL PRIMARY KEY,
+     nombre      TEXT NOT NULL,
+     codigo      TEXT,
+     ciudad      TEXT,
+     direccion   TEXT,
+     telefono    TEXT,
+     email       TEXT,
+     responsable TEXT,
+     hora_limite TEXT,
+     active      BOOLEAN NOT NULL DEFAULT TRUE,
+     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+   );
+   CREATE UNIQUE INDEX sedes_nombre_uq ON sedes (lower(nombre));
+   CREATE TABLE admin_sedes (
+     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+     sede_id INTEGER NOT NULL REFERENCES sedes(id) ON DELETE CASCADE,
+     PRIMARY KEY (user_id, sede_id)
+   );
+   ALTER TABLE users ADD COLUMN sede_id INTEGER REFERENCES sedes(id);
+   ALTER TABLE users ADD COLUMN super_admin BOOLEAN NOT NULL DEFAULT FALSE;
+   ALTER TABLE inspections ADD COLUMN sede_id INTEGER REFERENCES sedes(id);
+   ALTER TABLE hallazgos ADD COLUMN sede_id INTEGER REFERENCES sedes(id);
+   INSERT INTO sedes (nombre) VALUES ('Sede principal');
+   UPDATE users SET sede_id = (SELECT min(id) FROM sedes) WHERE role = 'mensajero';
+   UPDATE users SET super_admin = TRUE WHERE role = 'admin';
+   UPDATE inspections SET sede_id = (SELECT min(id) FROM sedes);
+   UPDATE hallazgos SET sede_id = (SELECT min(id) FROM sedes);
+   CREATE INDEX users_sede_idx ON users (sede_id);
+   CREATE INDEX inspections_sede_fecha_idx ON inspections (sede_id, fecha);
+   CREATE INDEX hallazgos_sede_idx ON hallazgos (sede_id);`,
+
+  // 3. Fotos, motos y asignaciones (un mensajero puede tener varias motos, fijas o temporales/alquiladas)
+  `CREATE TABLE fotos (
+     id         BIGSERIAL PRIMARY KEY,
+     mime       TEXT NOT NULL,
+     data       BYTEA NOT NULL,
+     bytes      INTEGER NOT NULL,
+     tipo       TEXT NOT NULL,            -- moto | selfie | dano | perfil | moto_registro
+     user_id    INTEGER,                  -- quién la subió
+     sede_id    INTEGER,                  -- para permisos de lectura
+     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+   );
+   CREATE INDEX fotos_user_idx ON fotos (user_id, created_at);
+   CREATE INDEX fotos_created_idx ON fotos (created_at);
+
+   CREATE TABLE motos (
+     id          SERIAL PRIMARY KEY,
+     placa       TEXT NOT NULL,
+     marca       TEXT,
+     modelo      TEXT,
+     color       TEXT,
+     propiedad   TEXT NOT NULL DEFAULT 'propia' CHECK (propiedad IN ('propia','empresa','alquilada')),
+     propietario TEXT,
+     soat_vence  DATE,
+     tecno_vence DATE,
+     foto_id     BIGINT REFERENCES fotos(id) ON DELETE SET NULL,
+     sede_id     INTEGER REFERENCES sedes(id),
+     notas       TEXT,
+     por_revisar BOOLEAN NOT NULL DEFAULT FALSE, -- registrada por un mensajero, falta que el admin la complete
+     active      BOOLEAN NOT NULL DEFAULT TRUE,
+     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+   );
+   CREATE UNIQUE INDEX motos_placa_uq ON motos (upper(placa));
+   CREATE INDEX motos_sede_idx ON motos (sede_id);
+
+   CREATE TABLE asignaciones (
+     id         SERIAL PRIMARY KEY,
+     user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+     moto_id    INTEGER NOT NULL REFERENCES motos(id) ON DELETE CASCADE,
+     tipo       TEXT NOT NULL DEFAULT 'fija' CHECK (tipo IN ('fija','temporal')),
+     desde      DATE,
+     hasta      DATE,
+     principal  BOOLEAN NOT NULL DEFAULT FALSE,
+     notas      TEXT,
+     created_by INTEGER,
+     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+   );
+   CREATE INDEX asignaciones_user_idx ON asignaciones (user_id);
+   CREATE INDEX asignaciones_moto_idx ON asignaciones (moto_id);
+
+   ALTER TABLE users ADD COLUMN foto_id BIGINT REFERENCES fotos(id) ON DELETE SET NULL;
+   ALTER TABLE inspections ADD COLUMN moto_id INTEGER REFERENCES motos(id);
+   ALTER TABLE inspections ADD COLUMN moto_origen TEXT;          -- fija | temporal | otra
+   ALTER TABLE inspections ADD COLUMN foto_moto_id BIGINT REFERENCES fotos(id) ON DELETE SET NULL;
+   ALTER TABLE inspections ADD COLUMN foto_selfie_id BIGINT REFERENCES fotos(id) ON DELETE SET NULL;
+   ALTER TABLE inspections ADD COLUMN fotos_dano BIGINT[] NOT NULL DEFAULT '{}';
+   CREATE INDEX inspections_moto_idx ON inspections (moto_id);
+
+   -- Pasar las motos que estaban en el perfil de cada mensajero a la nueva tabla
+   INSERT INTO motos (placa, marca, modelo, soat_vence, tecno_vence, sede_id)
+     SELECT DISTINCT ON (upper(placa)) upper(placa), marca, modelo, soat_vence, tecno_vence, sede_id
+     FROM users WHERE role='mensajero' AND placa IS NOT NULL AND deleted_at IS NULL
+     ORDER BY upper(placa), id DESC;
+   INSERT INTO asignaciones (user_id, moto_id, tipo, principal)
+     SELECT u.id, m.id, 'fija', TRUE FROM users u JOIN motos m ON upper(m.placa)=upper(u.placa)
+     WHERE u.role='mensajero' AND u.deleted_at IS NULL;
+   UPDATE inspections i SET moto_id=m.id, moto_origen='fija' FROM motos m WHERE upper(m.placa)=upper(i.placa);`,
+
+  // 4. Fotos optimizadas con sharp (WebP + miniatura) y borrado automático a los 4 meses
+  `ALTER TABLE fotos ADD COLUMN thumb BYTEA;
+   ALTER TABLE fotos ADD COLUMN ancho INTEGER;
+   ALTER TABLE fotos ADD COLUMN alto INTEGER;
+   ALTER TABLE fotos ADD COLUMN bytes_original INTEGER;
+   ALTER TABLE fotos ADD COLUMN optimizada BOOLEAN NOT NULL DEFAULT FALSE;
+   CREATE INDEX fotos_pendientes_idx ON fotos (id) WHERE NOT optimizada;
+   UPDATE settings SET value = jsonb_set(value, '{meses_fotos}', '4') WHERE key='general';`,
+
+  // 5. Módulo de liquidación diaria (núcleo de Liquiminator). Apagado por defecto en todas las sedes.
+  `ALTER TABLE sedes ADD COLUMN liquidacion_activa BOOLEAN NOT NULL DEFAULT FALSE;
+   ALTER TABLE fotos ADD COLUMN sha256 TEXT;
+   CREATE INDEX fotos_sha_idx ON fotos (sha256);
+
+   CREATE TABLE liq_operadores (
+     id             SERIAL PRIMARY KEY,
+     codigo         TEXT NOT NULL,
+     nombre         TEXT NOT NULL,
+     maneja_recaudo BOOLEAN NOT NULL DEFAULT TRUE,  -- efectivo, cuotas y transferencias
+     maneja_desglose BOOLEAN NOT NULL DEFAULT TRUE, -- planilla con devoluciones/dobles/dejados; si no, solo gestionados
+     maneja_veredas BOOLEAN NOT NULL DEFAULT TRUE,
+     orden          INTEGER NOT NULL DEFAULT 0,
+     active         BOOLEAN NOT NULL DEFAULT TRUE
+   );
+   CREATE UNIQUE INDEX liq_operadores_codigo_uq ON liq_operadores (upper(codigo));
+
+   CREATE TABLE liq_zonas (
+     id              SERIAL PRIMARY KEY,
+     nombre          TEXT NOT NULL,
+     sede_id         INTEGER REFERENCES sedes(id),  -- NULL = zona compartida por todas las sedes
+     paqueteo_minimo INTEGER NOT NULL CHECK (paqueteo_minimo >= 0),
+     active          BOOLEAN NOT NULL DEFAULT TRUE,
+     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+   );
+   CREATE UNIQUE INDEX liq_zonas_nombre_uq ON liq_zonas (upper(nombre), COALESCE(sede_id, 0));
+
+   CREATE TABLE liq_tarifas (
+     id            SERIAL PRIMARY KEY,
+     codigo        TEXT NOT NULL CHECK (codigo IN ('EXTRA_ESTANDAR','EXTRA_PRIORITARIO','VEREDA','EXTERNO_RUTA','EXTERNO_PRIORITARIO')),
+     valor         INTEGER NOT NULL CHECK (valor >= 0),
+     vigente_desde DATE NOT NULL,
+     created_by    INTEGER,
+     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+     UNIQUE (codigo, vigente_desde)
+   );
+
+   ALTER TABLE users ADD COLUMN liq_zona_id INTEGER REFERENCES liq_zonas(id);
+   ALTER TABLE users ADD COLUMN liq_esquema TEXT;
+
+   CREATE TABLE liquidaciones (
+     id               BIGSERIAL PRIMARY KEY,
+     user_id          INTEGER NOT NULL REFERENCES users(id),
+     sede_id          INTEGER REFERENCES sedes(id),
+     fecha            DATE NOT NULL,
+     linea            SMALLINT NOT NULL DEFAULT 1,
+     esquema          TEXT NOT NULL CHECK (esquema IN ('RUTA_ESTANDAR','PRIORITARIO','APOYO_EXTERNO_RUTA','APOYO_EXTERNO_PRIORITARIO','NO_LABORO')),
+     zona_id          INTEGER REFERENCES liq_zonas(id),
+     zona_nombre      TEXT,
+     paqueteo_minimo  INTEGER NOT NULL DEFAULT 0,   -- congelado al asignar la zona (R-03)
+     minimo_motivo    TEXT,                         -- mínimo especial puesto por el liquidador
+     tarifas          JSONB,                        -- congeladas al aprobar (R-15)
+     otros_pagos      INTEGER NOT NULL DEFAULT 0,
+     otros_motivo     TEXT,
+     estado           TEXT NOT NULL DEFAULT 'EN_DILIGENCIAMIENTO'
+                      CHECK (estado IN ('EN_DILIGENCIAMIENTO','ENVIADA','OBSERVADA','APROBADA','ANULADA')),
+     resultado        JSONB,
+     engine_version   TEXT,
+     bloqueantes      JSONB NOT NULL DEFAULT '[]',
+     alertas          JSONB NOT NULL DEFAULT '[]',
+     semaforo         TEXT,                         -- ROJA | AMARILLA | LIMPIA
+     nota             TEXT,                         -- observación del liquidador o motivo de anulación
+     enviada_at       TIMESTAMPTZ,
+     aprobada_at      TIMESTAMPTZ,
+     aprobada_por     INTEGER,
+     created_by       INTEGER,
+     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+     updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+     UNIQUE (user_id, fecha, linea)
+   );
+   CREATE INDEX liquidaciones_fecha_idx ON liquidaciones (fecha, sede_id);
+   CREATE INDEX liquidaciones_estado_idx ON liquidaciones (estado);
+
+   CREATE TABLE liq_lineas (
+     liquidacion_id      BIGINT NOT NULL REFERENCES liquidaciones(id) ON DELETE CASCADE,
+     operador_id         INTEGER NOT NULL REFERENCES liq_operadores(id),
+     total_planilla      INTEGER NOT NULL DEFAULT 0 CHECK (total_planilla >= 0),
+     devoluciones        INTEGER NOT NULL DEFAULT 0 CHECK (devoluciones >= 0),
+     dobles              INTEGER NOT NULL DEFAULT 0 CHECK (dobles >= 0),
+     dejados_oficina     INTEGER NOT NULL DEFAULT 0 CHECK (dejados_oficina >= 0),
+     efectivo_domicilios INTEGER NOT NULL DEFAULT 0 CHECK (efectivo_domicilios >= 0),
+     efectivo_cuotas     INTEGER NOT NULL DEFAULT 0 CHECK (efectivo_cuotas >= 0),
+     PRIMARY KEY (liquidacion_id, operador_id)
+   );
+
+   CREATE TABLE liq_transferencias (
+     id             BIGSERIAL PRIMARY KEY,
+     liquidacion_id BIGINT NOT NULL REFERENCES liquidaciones(id) ON DELETE CASCADE,
+     operador_id    INTEGER NOT NULL REFERENCES liq_operadores(id),
+     monto          INTEGER NOT NULL CHECK (monto > 0),
+     canal          TEXT NOT NULL CHECK (canal IN ('NEQUI','DAVIPLATA','BANCOLOMBIA','TRANSFIYA','PSE','OTRO')),
+     referencia     TEXT NOT NULL,
+     hora           TEXT,                          -- HH:MM del comprobante (la fecha es la de la jornada)
+     titular        TEXT,
+     foto_id        BIGINT REFERENCES fotos(id) ON DELETE SET NULL,
+     verificacion   TEXT NOT NULL DEFAULT 'PENDIENTE' CHECK (verificacion IN ('PENDIENTE','VERIFICADA','RECHAZADA')),
+     nota           TEXT,
+     created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+   );
+   CREATE INDEX liq_transferencias_liq_idx ON liq_transferencias (liquidacion_id);
+   CREATE INDEX liq_transferencias_ref_idx ON liq_transferencias (canal, upper(referencia));
+
+   CREATE TABLE liq_veredas (
+     id             BIGSERIAL PRIMARY KEY,
+     liquidacion_id BIGINT NOT NULL REFERENCES liquidaciones(id) ON DELETE CASCADE,
+     operador_id    INTEGER NOT NULL REFERENCES liq_operadores(id),
+     municipio      TEXT NOT NULL,
+     direccion      TEXT,
+     paciente       TEXT,
+     foto_id        BIGINT REFERENCES fotos(id) ON DELETE SET NULL,
+     created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+   );
+   CREATE INDEX liq_veredas_liq_idx ON liq_veredas (liquidacion_id);
+
+   -- Configuración inicial tomada de Liquiminator (formato.xlsx, hoja BASE)
+   INSERT INTO liq_operadores (codigo, nombre, maneja_recaudo, maneja_desglose, maneja_veredas, orden) VALUES
+     ('HELPHARMA','Helpharma',TRUE,TRUE,TRUE,1), ('DISWIFARMA','Diswifarma',TRUE,TRUE,TRUE,2), ('EVEDIZA','Evediza',FALSE,FALSE,FALSE,3);
+   INSERT INTO liq_zonas (nombre, paqueteo_minimo) VALUES
+     ('NORTE (COPACABANA - GIRARDOTA - BARBOSA)',45), ('NIQUIA',50), ('CABAÑAS - BELLO',50), ('CASTILLA',50), ('ROBLEDO',50),
+     ('COLORES - CALAZANS - SAN CRISTOBAL',45), ('LA FLORESTA - SAN JAVIER',50), ('CONQUISTADORES - LAURELES',50), ('BELEN',50),
+     ('GUAYABAL',50), ('ITAGUI 1',50), ('ITAGUI 2',50), ('PRADO - ESTRELLA',45), ('CALDAS',45), ('SABANETA',50), ('ENVIGADO 1',50),
+     ('ENVIGADO 2',50), ('ENVIGADO - POBLADO',50), ('POBLADO SUR',50), ('POBLADO NORTE',50), ('BUENOS AIRES',50),
+     ('CAICEDO VILLA HERMOSA',50), ('POPULARES',50), ('CENTRO',45), ('PRIORITARIO',20), ('RIONEGRO ADMINISTRATIVO',30), ('RIONEGRO',35);
+   INSERT INTO liq_tarifas (codigo, valor, vigente_desde) VALUES
+     ('EXTRA_ESTANDAR',2000,'2026-01-01'), ('EXTRA_PRIORITARIO',3000,'2026-01-01'), ('VEREDA',3300,'2026-01-01'),
+     ('EXTERNO_RUTA',3000,'2026-01-01'), ('EXTERNO_PRIORITARIO',8800,'2026-01-01');`,
+
+  // 6. Liquidación por sede: campos configurables, excusas (novedades) e historial de cambios campo por campo.
+  `ALTER TABLE sedes ADD COLUMN liq_campos JSONB;
+   CREATE TABLE liq_novedades (
+     id SERIAL PRIMARY KEY,
+     user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+     sede_id INT REFERENCES sedes(id),
+     fecha DATE NOT NULL,
+     tipo TEXT NOT NULL CHECK (tipo IN ('NO_LABORO','DESCANSO','INCAPACIDAD','PERMISO','VACACIONES','CALAMIDAD','OTRO')),
+     nota TEXT,
+     created_by INT REFERENCES users(id),
+     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+     UNIQUE (user_id, fecha)
+   );
+   CREATE INDEX liq_novedades_fecha_idx ON liq_novedades (sede_id, fecha);
+   CREATE TABLE liq_cambios (
+     id BIGSERIAL PRIMARY KEY,
+     liquidacion_id BIGINT NOT NULL REFERENCES liquidaciones(id) ON DELETE CASCADE,
+     operador_id INT REFERENCES liq_operadores(id),
+     campo TEXT NOT NULL,
+     antes TEXT,
+     despues TEXT,
+     user_id INT REFERENCES users(id),
+     origen TEXT NOT NULL CHECK (origen IN ('mensajero','admin','sistema')),
+     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+   );
+   CREATE INDEX liq_cambios_liq_idx ON liq_cambios (liquidacion_id, created_at);
+   CREATE INDEX liquidaciones_sede_fecha_idx ON liquidaciones (sede_id, fecha);`,
+
+  // 7. Campos de liquidación por zona (ajustes sobre los de la sede) y campos personalizados.
+  `ALTER TABLE liq_zonas ADD COLUMN campos JSONB;
+   CREATE TABLE liq_campos_extra (
+     id SERIAL PRIMARY KEY,
+     sede_id INT REFERENCES sedes(id) ON DELETE CASCADE,
+     nombre TEXT NOT NULL,
+     tipo TEXT NOT NULL CHECK (tipo IN ('numero','dinero','texto','sino')),
+     efecto TEXT NOT NULL DEFAULT 'informativo' CHECK (efecto IN ('informativo','suma_pago','resta_pago')),
+     obligatorio BOOLEAN NOT NULL DEFAULT FALSE,
+     ayuda TEXT,
+     zonas INT[],
+     orden INT NOT NULL DEFAULT 0,
+     active BOOLEAN NOT NULL DEFAULT TRUE,
+     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+   );
+   CREATE TABLE liq_valores_extra (
+     liquidacion_id BIGINT NOT NULL REFERENCES liquidaciones(id) ON DELETE CASCADE,
+     campo_id INT NOT NULL REFERENCES liq_campos_extra(id) ON DELETE CASCADE,
+     valor TEXT,
+     PRIMARY KEY (liquidacion_id, campo_id)
+   );`,
 ];
 
 async function migrate() {
@@ -145,11 +438,13 @@ async function migrate() {
     );
     // Administrador inicial (solo si no existe ningún admin)
     const admins = await client.query(`SELECT 1 FROM users WHERE role='admin' AND deleted_at IS NULL LIMIT 1`);
+    await client.query(`UPDATE users SET super_admin=TRUE WHERE id=(SELECT min(id) FROM users WHERE role='admin' AND deleted_at IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM users WHERE role='admin' AND super_admin AND active AND deleted_at IS NULL)`);
     if (!admins.rowCount) {
       const user = process.env.ADMIN_USER || 'ADMIN';
       const pass = process.env.ADMIN_PASSWORD || 'adminredpostal2025*';
       await client.query(
-        `INSERT INTO users(username, password_hash, role, full_name) VALUES ($1,$2,'admin','Administrador')`,
+        `INSERT INTO users(username, password_hash, role, full_name, super_admin) VALUES ($1,$2,'admin','Administrador', TRUE)`,
         [user, await bcrypt.hash(pass, 10)]
       );
       console.log(`[db] administrador inicial creado: ${user}`);

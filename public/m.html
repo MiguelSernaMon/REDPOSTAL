@@ -3,27 +3,33 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#1f3a5f">
+<meta name="theme-color" content="#E6EAE7">
 <title>Inspección diaria</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="manifest" href="/manifest.webmanifest">
-<link rel="stylesheet" href="/app.css?v=3">
+<script src="/prefs.js?v=11"></script>
+<link rel="stylesheet" href="/app.css?v=12">
 </head>
 <body>
 <header class="top">
-  <h1 id="hdr">Inspección diaria<small id="sub">Cargando…</small></h1>
-  <button id="menuBtn" type="button" aria-label="Menú">☰</button>
+  <img class="logo-rpp-sm" src="/logo-rpp.png" alt="" width="28" height="28" aria-hidden="true"><h1 id="hdr">Inspección diaria<small id="sub">Cargando…</small></h1>
+  <button id="menuBtn" type="button" aria-label="Menú"><svg class="ic" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="18" y2="18"/></svg></button>
 </header>
 
+<nav id="mtabs" class="mtabs hidden" role="tablist">
+  <button type="button" role="tab" data-tab="insp" class="on" aria-selected="true">Inspección</button>
+  <button type="button" role="tab" data-tab="liq" aria-selected="false">Liquidación</button>
+</nav>
 <div class="wrap">
   <div id="menu" class="card hidden">
     <ul class="list">
       <li><span>Mis últimas inspecciones</span><button class="btn sm sec" id="histBtn" type="button">Ver</button></li>
       <li><span>Cambiar contraseña</span><button class="btn sm sec" id="pwBtn" type="button">Cambiar</button></li>
+      <li><span>Pantalla</span><button class="btn sm sec" type="button" data-prefs-open>Ajustar</button></li>
       <li><span>Cerrar sesión</span><button class="btn sm danger" id="outBtn" type="button">Salir</button></li>
     </ul>
     <div id="hist" class="hidden"></div>
-    <form id="pwForm" class="hidden" style="margin-top:10px">
+    <form id="pwForm" class="hidden" style="margin-top:var(--s2)">
       <label class="f"><span>Contraseña actual</span><input type="password" name="actual" autocomplete="current-password" required></label>
       <label class="f"><span>Nueva contraseña (mín. 6)</span><input type="password" name="nueva" autocomplete="new-password" minlength="6" required></label>
       <button class="btn block">Guardar contraseña</button>
@@ -33,6 +39,7 @@
   <div id="status"></div>
   <form id="form" class="hidden" novalidate></form>
   <div id="done" class="card done hidden"></div>
+  <div id="liq" class="hidden"></div>
 </div>
 
 <div class="foot hidden" id="foot">
@@ -41,7 +48,8 @@
     <button class="btn" id="send" type="button">Enviar</button>
   </div>
 </div>
-<script src="/dialog.js?v=3"></script>
-<script src="/m.js?v=3"></script>
+<script src="/icons.js?v=11"></script>
+<script src="/dialog.js?v=11"></script>
+<script src="/m.js?v=11"></script>
 </body>
 </html>

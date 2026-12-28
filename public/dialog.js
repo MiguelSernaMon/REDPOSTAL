@@ -4,8 +4,9 @@
  * cb(false) si cancela; cb(true) o cb(valor) si confirma.
  */
 (function () {
-  var ICONS = { danger: '!', warn: '!', info: 'i', ok: '✓' };
+  var ICONS = { danger: 'circle-alert', warn: 'triangle-alert', info: 'info', ok: 'circle-check' };
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function iconSvg(name) { return window.RP_ICONS && window.RP_ICONS.names.indexOf(name) >= 0 ? window.RP_ICONS.svg(name, 'ic-lg') : ''; }
 
   window.uiDialog = function (o, cb) {
     o = o || {};
@@ -15,7 +16,7 @@
     ov.className = 'dlg-ov';
     ov.innerHTML =
       '<div class="dlg" role="alertdialog" aria-modal="true" aria-labelledby="dlgT" aria-describedby="dlgM">' +
-      '<div class="di di-' + tone + '" aria-hidden="true">' + esc(o.icon || ICONS[tone]) + '</div>' +
+      '<div class="di di-' + tone + '" aria-hidden="true">' + iconSvg(o.icon || ICONS[tone]) + '</div>' +
       '<h3 id="dlgT">' + esc(o.title || '') + '</h3>' +
       (o.message ? '<p id="dlgM">' + esc(o.message) + '</p>' : '') +
       (o.items && o.items.length ? '<ul class="dlg-items">' + o.items.map(function (i) { return '<li>' + esc(i) + '</li>'; }).join('') + '</ul>' : '') +

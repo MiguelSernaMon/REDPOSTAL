@@ -3,28 +3,46 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#1f3a5f">
-<title>Administración · Inspección Preoperacional</title>
+<meta name="theme-color" content="#E6EAE7">
+<title>Administración — Red Postal</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/app.css?v=3">
-<link rel="stylesheet" href="/admin.css?v=3">
+<script src="/prefs.js?v=11"></script>
+<link rel="stylesheet" href="/app.css?v=12">
+<link rel="stylesheet" href="/admin.css?v=13">
 </head>
 <body class="adm">
 <header class="top">
-  <h1>Inspección Preoperacional<small id="clock">Administración</small></h1>
+  <h1><img class="logo-rpp-sm" src="/logo-rpp.png" alt="" width="32" height="32" aria-hidden="true"><span id="appTitle">Inspección Preoperacional</span><small id="clock">Administración</small></h1>
+  <div class="modsw" id="modsw" role="tablist" aria-label="Módulo">
+    <button type="button" role="tab" data-mod="insp" class="on" aria-selected="true"><span>Inspección</span></button>
+    <button type="button" role="tab" data-mod="liq" aria-selected="false"><span>Liquidación</span></button>
+  </div>
+  <select id="sedeSel" class="sedesel hidden" aria-label="Sede"></select>
+  <button id="prefsBtn" type="button" data-prefs-open>Pantalla</button>
   <button id="outBtn" type="button">Salir</button>
 </header>
 <nav class="tabs" id="tabs">
-  <button data-t="resumen" class="on">📊 Resumen</button>
-  <button data-t="alertas">🔔 Alertas <span class="badge hidden" id="alertBadge"></span></button>
-  <button data-t="inspecciones">📋 Inspecciones</button>
-  <button data-t="hallazgos">🛠 Hallazgos</button>
-  <button data-t="mensajeros">🏍 Mensajeros</button>
-  <button data-t="ajustes">⚙️ Ajustes</button>
+  <button data-t="resumen" class="on">Resumen</button>
+  <button data-t="alertas">Alertas <span class="badge hidden" id="alertBadge"></span></button>
+  <button data-t="inspecciones">Inspecciones</button>
+  <button data-t="hallazgos">Hallazgos</button>
+  <button data-t="mensajeros">Mensajeros</button>
+  <button data-t="motos">Motos</button>
+  <button data-t="sedes">Sedes</button>
+  <button data-t="admins" id="tabAdmins" class="hidden">Administradores</button>
+  <button data-t="ajustes">Ajustes</button>
+</nav>
+<nav class="tabs tabs-liq hidden" id="tabsLiq">
+  <button data-t="liq-hoja">Hoja del día <span class="badge hidden" id="liqBadge"></span></button>
+  <button data-t="liq-historial">Historial</button>
+  <button data-t="liq-informe">Informe</button>
+  <button data-t="liq-seguimiento">Seguimiento</button>
+  <button data-t="liq-config">Configuración</button>
 </nav>
 <main class="awrap" id="main"></main>
-<div class="modal hidden" id="modal"><div class="mbox" role="dialog" aria-modal="true"><button class="mx" id="mx" type="button" aria-label="Cerrar">✕</button><div id="mbody"></div></div></div>
-<script src="/dialog.js?v=3"></script>
-<script src="/admin.js?v=3"></script>
+<div class="modal hidden" id="modal"><div class="mbox" role="dialog" aria-modal="true"><button class="mx" id="mx" type="button" aria-label="Cerrar"><svg class="ic" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button><div id="mbody"></div></div></div>
+<script src="/icons.js?v=11"></script>
+<script src="/dialog.js?v=11"></script>
+<script src="/admin.js?v=13"></script>
 </body>
 </html>

@@ -1,5 +1,7 @@
 (function () {
   var f = document.getElementById('f'), err = document.getElementById('err'), b = document.getElementById('b');
+  var pwt = document.getElementById('pwt'), pw = document.getElementById('pw');
+  if (pwt) pwt.addEventListener('click', function () { var show = pw.type === 'password'; pw.type = show ? 'text' : 'password'; pwt.textContent = show ? 'Ocultar' : 'Mostrar'; pwt.setAttribute('aria-pressed', show ? 'true' : 'false'); });
   f.addEventListener('submit', function (e) {
     e.preventDefault();
     err.textContent = ''; b.disabled = true; b.textContent = 'Ingresando…';
