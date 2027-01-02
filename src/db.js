@@ -515,6 +515,40 @@ const MIGRATIONS = [
    UPDATE liquidaciones SET valores_fijos = jsonb_build_object('minimo', paqueteo_minimo,
        'tarifa_estandar', (tarifas->>'extraEstandar')::int, 'tarifa_prioritario', (tarifas->>'extraPrioritario')::int)
      WHERE estado = 'APROBADA' AND tarifas IS NOT NULL;`,
+  // Migración 11: el tope y la tarifa de cada zona salen solo de liq_zona_vigencias. La copia en liq_zonas se quita.
+  `ALTER TABLE liq_zonas DROP COLUMN paqueteo_minimo;`,
+  // Migración 12: ítems de servicio que crea cada sede. Precio con vigencia; cada uso queda guardado en la liquidación.
+  `CREATE TABLE liq_conceptos (
+     id         SERIAL PRIMARY KEY,
+     sede_id    INTEGER NOT NULL REFERENCES sedes(id),
+     nombre     TEXT NOT NULL CHECK (length(trim(nombre)) > 0),
+     forma      TEXT NOT NULL CHECK (forma IN ('EXTRA_SOBRE_TOPE','TODOS_PAQUETES','FIJA_JORNADA')),
+     active     BOOLEAN NOT NULL DEFAULT TRUE,
+     created_by INTEGER REFERENCES users(id),
+     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+   );
+   CREATE UNIQUE INDEX liq_conceptos_nombre_uq ON liq_conceptos (sede_id, upper(nombre));
+   CREATE TABLE liq_concepto_precios (
+     id            SERIAL PRIMARY KEY,
+     concepto_id   INTEGER NOT NULL REFERENCES liq_conceptos(id),
+     valor         INTEGER NOT NULL CHECK (valor >= 0),
+     vigente_desde DATE NOT NULL,
+     motivo        TEXT,
+     created_by    INTEGER REFERENCES users(id),
+     created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+   );
+   CREATE INDEX liq_concepto_precios_idx ON liq_concepto_precios (concepto_id, vigente_desde, id);
+   CREATE TABLE liq_liquidacion_conceptos (
+     id             SERIAL PRIMARY KEY,
+     liquidacion_id INTEGER NOT NULL REFERENCES liquidaciones(id) ON DELETE CASCADE,
+     concepto_id    INTEGER NOT NULL REFERENCES liq_conceptos(id),
+     cantidad       INTEGER NOT NULL CHECK (cantidad >= 0),
+     precio         INTEGER NOT NULL CHECK (precio >= 0),
+     origen         TEXT NOT NULL CHECK (origen IN ('vigente','manual')),
+     motivo         TEXT,
+     UNIQUE (liquidacion_id, concepto_id)
+   );`,
 ];
 
 async function migrate() {

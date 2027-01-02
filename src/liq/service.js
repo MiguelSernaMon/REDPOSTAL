@@ -117,9 +117,16 @@ async function operadoresActivos(sedeId) {
   return operadoresSede(sedeId, null);
 }
 
-/** Zonas de una sede. Cada zona pertenece a una sola sede. */
-async function zonasPara(sedeId) {
-  const { rows } = await q(`SELECT id, nombre, paqueteo_minimo, sede_id FROM liq_zonas WHERE active AND sede_id=$1 ORDER BY nombre`, [sedeId]);
+/** Zonas activas de una sede con el tope y las tarifas que rigen en una fecha (por defecto hoy).
+ *  La fuente es liq_zona_vigencias: nunca una copia en liq_zonas. */
+async function zonasPara(sedeId, fecha = T.today(), client = { query: q }) {
+  const { rows } = await client.query(`
+    SELECT z.id, z.nombre, z.sede_id, v.paqueteo_minimo, v.tarifa_estandar, v.tarifa_prioritario
+    FROM liq_zonas z
+    LEFT JOIN LATERAL (SELECT paqueteo_minimo, tarifa_estandar, tarifa_prioritario FROM liq_zona_vigencias w
+      WHERE w.zona_id=z.id AND w.vigente_desde <= $2 AND (w.hasta IS NULL OR w.hasta >= $2)
+      ORDER BY w.vigente_desde DESC, w.id DESC LIMIT 1) v ON TRUE
+    WHERE z.active AND z.sede_id=$1 ORDER BY z.nombre`, [sedeId, fecha]);
   return rows;
 }
 
@@ -137,7 +144,7 @@ async function faltantesLiq(sedeId) {
 
 /** Vista previa de copiar la configuración de una sede a otra: qué se crea, qué se reemplaza. */
 async function previewCopia(origen, destino) {
-  const { rows: zo } = await q(`SELECT nombre, paqueteo_minimo FROM liq_zonas WHERE sede_id=$1 AND active ORDER BY nombre`, [origen]);
+  const zo = await zonasPara(origen);
   const { rows: zd } = await q(`SELECT nombre FROM liq_zonas WHERE sede_id=$1 AND active`, [destino]);
   const { rows: [t] } = await q(`SELECT count(*)::int AS n FROM liq_tarifas WHERE sede_id=$1`, [origen]);
   const { rows: [xo] } = await q(`SELECT count(*)::int AS n FROM liq_campos_extra WHERE sede_id=$1 AND active`, [origen]);
@@ -162,11 +169,11 @@ async function copiarConfig(origen, destino, quien = {}) {
     await client.query(`UPDATE sedes SET liq_campos=(SELECT liq_campos FROM sedes WHERE id=$1) WHERE id=$2`, [origen, destino]);
     // Zonas: si existe la misma (por nombre) se actualiza; si no, se crea
     await client.query(`
-      INSERT INTO liq_zonas (nombre, sede_id, paqueteo_minimo, active, campos, updated_at)
-      SELECT z.nombre, $2, z.paqueteo_minimo, z.active, z.campos, now() FROM liq_zonas z
+      INSERT INTO liq_zonas (nombre, sede_id, active, campos, updated_at)
+      SELECT z.nombre, $2, z.active, z.campos, now() FROM liq_zonas z
       WHERE z.sede_id=$1 AND z.active AND NOT EXISTS (SELECT 1 FROM liq_zonas d WHERE d.sede_id=$2 AND upper(d.nombre)=upper(z.nombre))`, [origen, destino]);
     await client.query(`
-      UPDATE liq_zonas d SET paqueteo_minimo=z.paqueteo_minimo, campos=z.campos, active=TRUE, updated_at=now()
+      UPDATE liq_zonas d SET campos=z.campos, active=TRUE, updated_at=now()
       FROM liq_zonas z WHERE z.sede_id=$1 AND z.active AND d.sede_id=$2 AND upper(d.nombre)=upper(z.nombre)`, [origen, destino]);
     // Vigencia de hoy de cada zona copiada (las zonas nuevas empiezan con ese valor)
     await client.query(`
@@ -207,6 +214,8 @@ async function cargar(id) {
     WHERE l.id=$1`, [id]);
   if (!l) return null;
   l.campos = await camposDe(l.sede_id, l.zona_id);
+  l.conceptos = (await q(`SELECT lc.concepto_id, lc.cantidad, lc.precio, lc.origen, lc.motivo, c.nombre, c.forma
+    FROM liq_liquidacion_conceptos lc JOIN liq_conceptos c ON c.id=lc.concepto_id WHERE lc.liquidacion_id=$1 ORDER BY c.nombre`, [id])).rows;
   const [extras, { rows: vals }] = await Promise.all([extrasPara(l.sede_id, l.zona_id), q(`SELECT campo_id, valor FROM liq_valores_extra WHERE liquidacion_id=$1`, [id])]);
   l.extras = extras.map(c => ({ ...c, valor: (vals.find(v => v.campo_id === c.id) || {}).valor ?? null }));
   const [ops, { rows: lineas }, { rows: trans }, { rows: ver }] = await Promise.all([
@@ -247,6 +256,7 @@ function entradaMotor(l, tarifas) {
     paqueteoMinimo: l.paqueteo_minimo,
     tarifas,
     otrosPagos: (l.otros_pagos || 0) + ajusteExtras(l),
+    conceptos: (l.conceptos || []).map(c => ({ forma: c.forma, cantidad: c.cantidad, precio: c.precio })),
     lineas: l.operadores.map(o => {
       const c = o.campos;
       return {
@@ -403,8 +413,8 @@ async function crear(userId, fecha, { linea = 1, esquema, zona_id, createdBy } =
   if (!ESQUEMAS[esquema].llevaZona) zona_id = null;
   let zonaNombre = null, minimo = 0;
   if (zona_id) {
-    const { rows: [z] } = await q(`SELECT nombre, paqueteo_minimo FROM liq_zonas WHERE id=$1 AND sede_id=$2`, [zona_id, u.sede_id]);
-    if (z) { zonaNombre = z.nombre; const zv = await zonaVigente(zona_id, fecha); minimo = zv ? zv.paqueteo_minimo : z.paqueteo_minimo; } else zona_id = null;
+    const { rows: [z] } = await q(`SELECT nombre FROM liq_zonas WHERE id=$1 AND sede_id=$2`, [zona_id, u.sede_id]);
+    if (z) { zonaNombre = z.nombre; const zv = await zonaVigente(zona_id, fecha); if (!zv) throw bad('La zona no tiene tope para esa fecha'); minimo = zv.paqueteo_minimo; } else zona_id = null;
   }
   const { rows: [l] } = await q(`
     INSERT INTO liquidaciones (user_id, sede_id, fecha, linea, esquema, zona_id, zona_nombre, paqueteo_minimo, created_by, estado)
@@ -427,9 +437,9 @@ async function asignar(id, { esquema, zona_id, minimo, minimo_motivo, otros_pago
   else if (zona_id === undefined) zona_id = cur.zona_id;
   let zonaNombre = null, min = 0;
   if (zona_id) {
-    const { rows: [z] } = await q(`SELECT nombre, paqueteo_minimo FROM liq_zonas WHERE id=$1 AND sede_id=$2`, [zona_id, cur.sede_id]);
+    const { rows: [z] } = await q(`SELECT nombre FROM liq_zonas WHERE id=$1 AND sede_id=$2`, [zona_id, cur.sede_id]);
     if (!z) throw Object.assign(new Error('Esa zona no es de esta sede'), { status: 400, expose: true });
-    zonaNombre = z.nombre; const zv = await zonaVigente(zona_id, cur.fecha); min = zv ? zv.paqueteo_minimo : z.paqueteo_minimo;
+    zonaNombre = z.nombre; const zv = await zonaVigente(zona_id, cur.fecha); if (!zv) throw bad('La zona no tiene tope para esa fecha'); min = zv.paqueteo_minimo;
   }
   let motivo = null;
   if (Number.isInteger(minimo) && minimo >= 0 && ESQUEMAS[esquema].llevaZona && minimo !== min) {
@@ -713,8 +723,6 @@ async function cambiarZona(zonaId, b, userId) {
     const antes = await zonaVigente(zonaId, r.desde, client);
     await client.query(`INSERT INTO liq_zona_vigencias (zona_id, vigente_desde, hasta, paqueteo_minimo, tarifa_estandar, tarifa_prioritario, motivo, created_by)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [zonaId, r.desde, r.hasta, v.min, v.std, v.prio, motivo, userId]);
-    const hoy = await zonaVigente(zonaId, T.today(), client);
-    await client.query(`UPDATE liq_zonas SET paqueteo_minimo=$2, updated_at=now() WHERE id=$1`, [zonaId, hoy ? hoy.paqueteo_minimo : v.min]);
     await client.query('COMMIT');
     const { rows: abiertas } = await q(`SELECT id FROM liquidaciones WHERE zona_id=$1 AND fecha BETWEEN $2 AND $3 AND estado NOT IN ('APROBADA','ANULADA') ORDER BY id`, [zonaId, r.desde, r.contar]);
     for (const x of abiertas) await recalcular(x.id, { conAlertas: true });
@@ -734,9 +742,148 @@ async function actualizarValores(id, motivo, userId) {
   return recalcular(id, { conAlertas: true });
 }
 
+// ---------- Ítems de servicio (creados por cada sede; el mensajero escoge y escribe cuántos hizo) ----------
+const FORMAS_CONCEPTO = ['EXTRA_SOBRE_TOPE', 'TODOS_PAQUETES', 'FIJA_JORNADA'];
+const FORMA_TXT = { EXTRA_SOBRE_TOPE: 'Por paquete extra sobre el tope', TODOS_PAQUETES: 'Por todos los paquetes', FIJA_JORNADA: 'Valor fijo por jornada' };
+const entero = (v, min, max, msg) => { const n = Number(v); if (!Number.isInteger(n) || n < min || n > max) throw bad(msg); return n; };
+
+/** Ítems de una sede con el precio que rige en la fecha. Por defecto solo los activos. */
+async function conceptosSede(sedeId, fecha = T.today(), { inactivos = false } = {}) {
+  const { rows } = await q(`
+    SELECT c.id, c.sede_id, c.nombre, c.forma, c.active,
+      (SELECT p.valor FROM liq_concepto_precios p WHERE p.concepto_id=c.id AND p.vigente_desde <= $2
+        ORDER BY p.vigente_desde DESC, p.id DESC LIMIT 1) AS precio
+    FROM liq_conceptos c WHERE c.sede_id=$1 AND ($3::boolean OR c.active) ORDER BY c.active DESC, c.nombre`, [sedeId, fecha, inactivos]);
+  return rows.map(c => ({ ...c, forma_txt: FORMA_TXT[c.forma] }));
+}
+
+/** Precio de un ítem en una fecha, o null si aún no tiene precio para esa fecha. */
+async function precioConceptoEn(conceptoId, fecha) {
+  const { rows: [p] } = await q(`SELECT valor FROM liq_concepto_precios WHERE concepto_id=$1 AND vigente_desde <= $2
+    ORDER BY vigente_desde DESC, id DESC LIMIT 1`, [conceptoId, fecha]);
+  return p ? p.valor : null;
+}
+
+/** Crea un ítem con su precio inicial. La sede escribe el nombre y el precio; nada se crea solo. */
+async function crearConcepto(sedeId, b, userId) {
+  const nombre = String(b.nombre || '').trim().slice(0, 60);
+  if (!nombre) throw bad('Escribe el nombre del ítem');
+  if (!FORMAS_CONCEPTO.includes(b.forma)) throw bad('Elige la forma de pago');
+  const precio = entero(b.precio, 1, 10000000, 'Escribe el precio del ítem (un número entero mayor que 0)');
+  const desde = b.vigente_desde && T.isDate(b.vigente_desde) ? b.vigente_desde : T.today();
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: [c] } = await client.query(`INSERT INTO liq_conceptos (sede_id, nombre, forma, created_by) VALUES ($1,$2,$3,$4) RETURNING *`, [sedeId, nombre, b.forma, userId]);
+    await client.query(`INSERT INTO liq_concepto_precios (concepto_id, valor, vigente_desde, motivo, created_by) VALUES ($1,$2,$3,'Precio inicial',$4)`, [c.id, precio, desde, userId]);
+    await client.query('COMMIT');
+    return c;
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    if (e.code === '23505') throw Object.assign(new Error('Ya hay un ítem con ese nombre en esta sede'), { status: 409, expose: true });
+    throw e;
+  } finally { client.release(); }
+}
+
+/** Nombre y activo. La forma solo se cambia si el ítem nunca se ha usado. Se desactiva; no se borra. */
+async function editarConcepto(id, b) {
+  const { rows: [c] } = await q(`SELECT * FROM liq_conceptos WHERE id=$1`, [id]);
+  if (!c) throw Object.assign(new Error('Ítem no encontrado'), { status: 404, expose: true });
+  const nombre = b.nombre === undefined ? c.nombre : String(b.nombre).trim().slice(0, 60);
+  if (!nombre) throw bad('Escribe el nombre del ítem');
+  const active = b.active === undefined ? c.active : b.active !== false;
+  let forma = c.forma;
+  if (b.forma !== undefined && b.forma !== c.forma) {
+    if (!FORMAS_CONCEPTO.includes(b.forma)) throw bad('Forma de pago no válida');
+    const { rows: [u] } = await q(`SELECT 1 FROM liq_liquidacion_conceptos WHERE concepto_id=$1 LIMIT 1`, [id]);
+    if (u) throw Object.assign(new Error('Ese ítem ya se usó: no se cambia su forma de pago. Desactívalo y crea otro.'), { status: 409, expose: true });
+    forma = b.forma;
+  }
+  try {
+    const { rows: [x] } = await q(`UPDATE liq_conceptos SET nombre=$2, active=$3, forma=$4, updated_at=now() WHERE id=$1 RETURNING *`, [id, nombre, active, forma]);
+    return x;
+  } catch (e) {
+    if (e.code === '23505') throw Object.assign(new Error('Ya hay un ítem con ese nombre en esta sede'), { status: 409, expose: true });
+    throw e;
+  }
+}
+
+/** Cambia el precio desde hoy o desde una fecha futura. No toca días pasados ni liquidaciones aprobadas. */
+async function cambiarPrecioConcepto(id, b, userId) {
+  const valor = entero(b.valor, 1, 10000000, 'Escribe el precio (un número entero mayor que 0)');
+  if (b.cuando === 'un_dia') throw bad('Para un precio de un solo día, usa un cambio desde esa fecha y otro desde el día siguiente');
+  const r = rangoCambio(b.cuando, b.fecha);
+  const motivo = b.motivo ? String(b.motivo).trim().slice(0, 200) : null;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: [c] } = await client.query(`SELECT id FROM liq_conceptos WHERE id=$1 FOR UPDATE`, [id]);
+    if (!c) throw Object.assign(new Error('Ítem no encontrado'), { status: 404, expose: true });
+    const antes = await precioConceptoEn(id, r.desde);
+    await client.query(`INSERT INTO liq_concepto_precios (concepto_id, valor, vigente_desde, motivo, created_by) VALUES ($1,$2,$3,$4,$5)`, [id, valor, r.desde, motivo, userId]);
+    // Líneas abiertas de precio vigente desde esa fecha toman el precio nuevo; las manuales y las aprobadas no
+    const { rows: tocadas } = await client.query(`SELECT DISTINCT lc.liquidacion_id FROM liq_liquidacion_conceptos lc JOIN liquidaciones l ON l.id=lc.liquidacion_id
+      WHERE lc.concepto_id=$1 AND lc.origen='vigente' AND l.fecha >= $2 AND l.estado NOT IN ('APROBADA','ANULADA')`, [id, r.desde]);
+    await client.query(`UPDATE liq_liquidacion_conceptos lc SET precio=$3 FROM liquidaciones l
+      WHERE l.id=lc.liquidacion_id AND lc.concepto_id=$1 AND lc.origen='vigente' AND l.fecha >= $2 AND l.estado NOT IN ('APROBADA','ANULADA')`, [id, r.desde, valor]);
+    await client.query('COMMIT');
+    for (const x of tocadas) await recalcular(x.liquidacion_id, { conAlertas: true });
+    return { desde: r.desde, antes, nuevo: valor, recalculadas: tocadas.length };
+  } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; } finally { client.release(); }
+}
+
+/** Ítems que escoge una liquidación, con cantidades. Precio: el de la fecha de la liquidación, o uno escrito a mano con motivo.
+ *  Los ítems de paquete no pueden sumar más paquetes que los gestionados del día. */
+async function asignarConceptos(liqId, items, quien = {}) {
+  const l = await cargar(liqId);
+  if (!l) throw Object.assign(new Error('Liquidación no encontrada'), { status: 404, expose: true });
+  if (l.estado === 'APROBADA' || l.estado === 'ANULADA') throw Object.assign(new Error('Esta liquidación ya no se puede cambiar'), { status: 409, expose: true });
+  const nuevas = new Map();
+  for (const it of Array.isArray(items) ? items : []) {
+    const cant = entero(it.cantidad === undefined || it.cantidad === '' || it.cantidad === null ? 0 : it.cantidad, 0, 10000, 'La cantidad de cada ítem debe ser un número entero de 0 o más');
+    if (!cant) continue;
+    const { rows: [c] } = await q(`SELECT id, nombre, forma, active FROM liq_conceptos WHERE id=$1 AND sede_id=$2`, [Number(it.concepto_id), l.sede_id]);
+    if (!c) throw bad('Ese ítem no es de esta sede');
+    if (!c.active) throw bad(`El ítem "${c.nombre}" está desactivado`);
+    let precio, origen = 'vigente', motivo = null;
+    if (it.precio !== undefined && it.precio !== null && it.precio !== '') {
+      precio = entero(it.precio, 0, 10000000, 'Precio a mano no válido');
+      motivo = String(it.motivo || '').trim().slice(0, 200);
+      if (!motivo) throw bad(`Escribe el motivo del precio a mano de "${c.nombre}"`);
+      origen = 'manual';
+    } else {
+      precio = await precioConceptoEn(c.id, l.fecha);
+      if (precio === null) throw bad(`"${c.nombre}" no tiene precio para esa fecha`);
+    }
+    nuevas.set(c.id, { concepto_id: c.id, nombre: c.nombre, forma: c.forma, cantidad: c.forma === 'FIJA_JORNADA' ? 1 : cant, precio, origen, motivo });
+  }
+  const v = await valoresLiq(l, await tarifasPara(l.fecha, l.sede_id));
+  const e = entradaMotor(l, v.tarifas); e.conceptos = [];
+  const gestionados = calcular(e).gestionadosTotales;
+  const paquetes = [...nuevas.values()].filter(x => x.forma !== 'FIJA_JORNADA').reduce((a, x) => a + x.cantidad, 0);
+  if (paquetes > gestionados) throw bad(`Los ítems suman ${paquetes} paquetes y solo hay ${gestionados} gestionados`);
+  const txt = arr => arr.map(x => `${x.nombre} ×${x.cantidad}`).join(', ') || 'ninguno';
+  const antes = txt(l.conceptos || []), despues = txt([...nuevas.values()]);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`DELETE FROM liq_liquidacion_conceptos WHERE liquidacion_id=$1`, [liqId]);
+    for (const x of nuevas.values()) {
+      await client.query(`INSERT INTO liq_liquidacion_conceptos (liquidacion_id, concepto_id, cantidad, precio, origen, motivo) VALUES ($1,$2,$3,$4,$5,$6)`,
+        [liqId, x.concepto_id, x.cantidad, x.precio, x.origen, x.motivo]);
+    }
+    await client.query('COMMIT');
+  } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; } finally { client.release(); }
+  await logCambio(liqId, { campo: 'servicios', antes, despues, userId: quien.userId || null, origen: quien.origen || null });
+  return recalcular(liqId, { conAlertas: true });
+}
+
+
 module.exports = {
   addTransferencia, addVereda, borrarItem, guardarExtras, extrasPara, mezclarZona, ajusteExtras, TIPOS_EXTRA, EFECTOS, valorNum, logCambio, cambios, camposSede, camposDe, opCampos, operadoresSede, CAMPOS_DEF, CAMPOS_TXT,
   CANALES, TARIFA_KEY, TARIFA_TXT, ESQUEMAS, EDITABLE_MENSAJERO,
   tarifasPara, operadoresActivos, opsDeSede, zonasPara, ajustesSede, faltantesLiq, previewCopia, copiarConfig, zonaVigente, valoresLiq, sembrarVigencia, previewCambio, cambiarZona, actualizarValores, cargar, entradaMotor, bloqueantes, alertas, recalcular,
   crear, asignar, guardarLineas, transicion, aprobar, tieneDatos, defaultsPara, clampInt, semaforoDe,
 };
+
+Object.assign(module.exports, { conceptosSede, precioConceptoEn, crearConcepto, editarConcepto, cambiarPrecioConcepto, asignarConceptos, FORMAS_CONCEPTO, FORMA_TXT });

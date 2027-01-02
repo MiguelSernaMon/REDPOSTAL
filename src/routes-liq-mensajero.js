@@ -39,7 +39,8 @@ function vista(l) {
   return {
     id: l.id, fecha: l.fecha, linea: l.linea, estado: l.estado, esquema: l.esquema, esquema_txt: S.ESQUEMAS[l.esquema].etiqueta,
     lleva_zona: S.ESQUEMAS[l.esquema].llevaZona, zona_id: l.zona_id, zona_nombre: l.zona_nombre, paqueteo_minimo: l.paqueteo_minimo,
-    otros_pagos: l.otros_pagos, nota: l.nota, extras: (l.extras || []).map(x => ({ id: x.id, nombre: x.nombre, tipo: x.tipo, efecto: x.efecto, obligatorio: x.obligatorio, ayuda: x.ayuda, valor: x.valor })), foto_obligatoria: l.campos.foto_comprobante, zona_mensajero: l.campos.zona_mensajero, enviada_at: l.enviada_at, aprobada_at: l.aprobada_at,
+    otros_pagos: l.otros_pagos, nota: l.nota,
+    servicios_escogidos: (l.conceptos || []).map(c => ({ concepto_id: c.concepto_id, nombre: c.nombre, forma: c.forma, cantidad: c.cantidad, precio: c.precio, origen: c.origen, motivo: c.motivo })), extras: (l.extras || []).map(x => ({ id: x.id, nombre: x.nombre, tipo: x.tipo, efecto: x.efecto, obligatorio: x.obligatorio, ayuda: x.ayuda, valor: x.valor })), foto_obligatoria: l.campos.foto_comprobante, zona_mensajero: l.campos.zona_mensajero, enviada_at: l.enviada_at, aprobada_at: l.aprobada_at,
     operadores: l.operadores.map(o => ({
       ...o,
       transferencias: o.transferencias.map(t => ({ id: t.id, monto: t.monto, canal: t.canal, referencia: t.referencia, hora: t.hora, titular: t.titular, foto_id: t.foto_id, verificacion: t.verificacion, nota: t.nota })),
@@ -60,9 +61,20 @@ r.get('/hoy', async (req, res) => {
   res.json({
     activa: true, fecha: hoy, liquidacion: vista(l),
     lineas: todas.map(x => ({ id: x.id, linea: x.linea, esquema: S.ESQUEMAS[x.esquema].etiqueta, estado: x.estado })),
-    zonas: S.ESQUEMAS[l.esquema].llevaZona && !l.zona_id && l.campos.zona_mensajero ? await S.zonasPara(req.user.sede_id) : [],
+    zonas: S.ESQUEMAS[l.esquema].llevaZona && !l.zona_id && l.campos.zona_mensajero ? await S.zonasPara(req.user.sede_id, hoy) : [],
     canales: S.CANALES,
+    servicios: await S.conceptosSede(req.user.sede_id, hoy),
   });
+});
+
+// El mensajero escoge sus ítems y escribe cuántos hizo. El precio lo pone el servidor.
+r.put('/:id/servicios', async (req, res) => {
+  const lid = Number(req.params.id);
+  const x = await propia(req, res); if (!x) return;
+  if (!editable(res, x)) return;
+  const items = ((req.body || {}).items || []).map(i => ({ concepto_id: i.concepto_id, cantidad: i.cantidad }));
+  try { const l = await S.asignarConceptos(lid, items, { userId: req.user.id, origen: 'mensajero' }); res.json(vista(l)); }
+  catch (e) { err(res, e.status || 500, e.expose ? e.message : 'Error interno'); }
 });
 
 r.get('/historial', async (req, res) => {
@@ -79,7 +91,7 @@ r.put('/:id/zona', async (req, res) => {
   if (!l.campos.zona_mensajero) return err(res, 409, 'La zona la asigna el liquidador. Avísale para que te la ponga.');
   if (l.zona_id || !S.ESQUEMAS[l.esquema].llevaZona) return err(res, 409, 'Tu zona ya está asignada. Si está mal, avísale al liquidador.');
   const zid = Number((req.body || {}).zona_id);
-  const zonas = await S.zonasPara(req.user.sede_id);
+  const zonas = await S.zonasPara(req.user.sede_id, l.fecha);
   if (!zonas.some(z => z.id === zid)) return err(res, 400, 'Elige una zona de la lista');
   const out = await S.asignar(Number(req.params.id), { esquema: l.esquema, zona_id: zid }, req.user.id, 'mensajero');
   res.json(vista(out));

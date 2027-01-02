@@ -50,8 +50,6 @@
     var lineas = E.ticks.map(function (t) { return '<i class="gl" style="bottom:' + (t / E.top * 100) + '%"></i>'; }).join('');
     var cols = serie.map(function (d, idx) {
       var aT = (d.hechos || 0) - (d.tardios || 0);
-      var lbl = d.semana ? etiqueta(d.fecha) : etiqueta(d.fecha);
-      var mostrar = idx % paso === 0 || idx === serie.length - 1;
       var txt = detalle(d);
       var barras = d.laboral
         ? '<span class="barras"><span class="bar-d" style="height:' + pc(d.hechos || 0) + '">' +
@@ -62,10 +60,15 @@
       return '<div class="dia' + (d.laboral ? '' : ' nl') + '">' +
         '<button type="button" class="dia-b" data-desde="' + esc(d.fecha) + '" data-hasta="' + esc(d.hasta || d.fecha) + '" aria-label="' + esc(txt) + '">' +
           barras +
-          '<span class="xl">' + (mostrar ? esc(lbl) : '&nbsp;') + '</span>' +
         '</button>' +
         '<span class="tip" aria-hidden="true">' + esc(txt) + '</span>' +
       '</div>';
+    }).join('');
+    // Las etiquetas van en su propia fila, debajo del área de barras: así las barras se miden
+    // desde el cero y con la misma altura que la escala (antes la etiqueta ocupaba parte del alto).
+    var xls = serie.map(function (d, idx) {
+      var mostrar = idx % paso === 0 || idx === serie.length - 1;
+      return '<span class="xl">' + (mostrar ? esc(etiqueta(d.fecha)) : '&nbsp;') + '</span>';
     }).join('');
     var filas = serie.map(function (d) {
       return '<tr><th scope="row">' + esc(rotulo(d)) + '</th><td class="n">' + (d.laboral ? d.esperados : 'No laboral') + '</td>' +
@@ -74,7 +77,8 @@
     }).join('');
     return '<figure class="tend' + (impreso ? ' impreso' : '') + '" style="--tend-h:' + H + 'px">' +
       '<div class="tend-area"><div class="ejey" aria-hidden="true">' + ejeY + '</div>' +
-        '<div class="plot">' + lineas + '<div class="cols">' + cols + '</div></div></div>' +
+        '<div class="tend-pl"><div class="plot">' + lineas + '<div class="cols">' + cols + '</div></div>' +
+        '<div class="xls">' + xls + '</div></div></div>' +
       '<figcaption class="tend-leyenda">' +
         '<span><i class="k-ok"></i>A tiempo</span><span><i class="k-late"></i>Tardía</span>' +
         '<span><i class="k-bad"></i>No apta (barra delgada, misma escala)</span><span><i class="k-nl"></i>No laboral</span>' +

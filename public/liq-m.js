@@ -4,7 +4,7 @@
   var A = window.MAPP, api = A.api, esc = A.esc, toast = A.toast;
   var $ = function (id) { return document.getElementById(id); };
   var root = $('liq');
-  var D = null, L = null, ZONAS = [], CANALES = [], LINEAS = [];
+  var D = null, L = null, ZONAS = [], CANALES = [], LINEAS = [], SERV = [];
   var saving = null, dirty = false, saveTimer = null;
   var ESTADO = { EN_DILIGENCIAMIENTO: 'Sin enviar', ENVIADA: 'Enviada', OBSERVADA: 'Devuelta para corregir', APROBADA: 'Aprobada', ANULADA: 'Anulada' };
 
@@ -42,7 +42,7 @@
     return api('GET', '/api/liq/hoy' + (id ? '?id=' + id : '')).then(function (j) {
       D = j;
       if (!j.activa) { root.innerHTML = '<div class="banner b-info">La liquidación todavía no está activa en tu sede.</div>'; return; }
-      L = j.liquidacion; ZONAS = j.zonas || []; CANALES = j.canales || []; LINEAS = j.lineas || [];
+      L = j.liquidacion; ZONAS = j.zonas || []; CANALES = j.canales || []; LINEAS = j.lineas || []; SERV = j.servicios || [];
       restoreDraft();
       render();
     }).catch(function (e) {
@@ -147,7 +147,9 @@
         }).join('') + '</div>' : '<p class="muted small" style="margin:0 0 var(--s3)">Cada entrega en vereda te suma ' + pesos(L.tarifas.vereda) + '.</p>') +
         (ed ? '<button type="button" class="btn sec block" id="lqAddVe">Agregar vereda</button>' : '') + '</div>';
     }
-    // 5. Otros datos (campos propios de la sede o la zona)
+    // 5. Servicios especiales (solo si la sede tiene ítems activos o ya escogiste alguno)
+    var sv = servicioCard(n); if (sv) { h += sv; n++; }
+    // 6. Otros datos (campos propios de la sede o la zona)
     if ((L.extras || []).length) {
       h += '<div class="card"><h2><span class="n">' + (n++) + '</span> Otros datos</h2>' + L.extras.map(function (x) {
         var lab = '<span>' + esc(x.nombre) + (x.obligatorio ? ' <b style="color:var(--bad)">*</b>' : '') + '</span>';
@@ -226,7 +228,35 @@
   }
 
   // ---------- Eventos ----------
+  // El mensajero marca sus servicios y escribe cuántos hizo. El precio lo pone el servidor, según la fecha.
+  function servicioCard(n) {
+    var escog = L.servicios_escogidos || [];
+    if (!SERV.length && !escog.length) return '';
+    var ed = editable(), cant = {}, total = 0;
+    escog.forEach(function (x) { cant[x.concepto_id] = x.cantidad; total += x.forma === 'FIJA_JORNADA' ? (x.cantidad > 0 ? x.precio : 0) : x.cantidad * x.precio; });
+    var filas = SERV.map(function (s) {
+      var v = cant[s.id] || 0, cuenta = '';
+      if (v && s.forma !== 'FIJA_JORNADA') cuenta = ' · ' + v + ' × ' + pesos(s.precio) + ' = ' + pesos(v * s.precio);
+      var control = s.forma === 'FIJA_JORNADA'
+        ? '<label class="small"><input type="checkbox" class="lqsv" data-sv="' + s.id + '"' + (v ? ' checked' : '') + (ed ? '' : ' disabled') + '> Hecho hoy</label>'
+        : '<input type="number" inputmode="numeric" pattern="[0-9]*" min="0" max="10000" class="lqn lqsv" data-sv="' + s.id + '" value="' + v + '"' + (ed ? '' : ' disabled') + '>';
+      return '<div style="display:flex;justify-content:space-between;align-items:center;gap:var(--s2);margin:var(--s2) 0">' +
+        '<span><b>' + esc(s.nombre) + '</b><br><span class="small muted">' + esc(s.forma_txt) + ' · ' + pesos(s.precio) + cuenta + '</span></span>' + control + '</div>';
+    }).join('');
+    return '<div class="card"><h2><span class="n">' + n + '</span> ¿Hiciste servicios especiales hoy?</h2>' +
+      '<p class="small muted">Marca solo lo que hiciste. Puedes escoger varios.</p>' + filas +
+      '<p class="small"><b>Total servicios: ' + pesos(total) + '</b></p>' +
+      (ed ? '<button type="button" class="btn sm" id="lqSvOk">Guardar servicios</button>' : '') + '</div>';
+  }
   function bindCommon() {
+    on($('lqSvOk'), 'click', function () {
+      var items = SERV.map(function (s) {
+        var el = root.querySelector('[data-sv="' + s.id + '"]');
+        return { concepto_id: s.id, cantidad: !el ? 0 : (el.type === 'checkbox' ? (el.checked ? 1 : 0) : num(el.value)) };
+      });
+      api('PUT', '/api/liq/' + L.id + '/servicios', { items: items }).then(function (j) { mergeVista(j); render(); toast('Servicios guardados'); })
+        .catch(function (e) { toast(e.message); });
+    });
     each('[data-linea]', function (b) { on(b, 'click', function () { flush().then(function () { load(Number(b.getAttribute('data-linea'))); }); }); });
     on($('lqZonaOk'), 'click', function () {
       var z = $('lqZona').value;

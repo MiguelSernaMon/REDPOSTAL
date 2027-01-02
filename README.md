@@ -193,3 +193,22 @@ public/                  login, formulario móvil (m.*, liq-m.js) y panel (admin
 - Desde la hoja (acción "Tope y tarifa de la zona") el alcance puede ser: solo este mensajero, toda la zona hoy, o toda la zona desde hoy / desde otra fecha. Antes de guardar se muestra cuántas liquidaciones abiertas cambian y que las aprobadas quedan iguales.
 - Migración 10: crea `liq_zona_vigencias` con el valor actual de cada zona como vigencia desde 2000-01-01, y agrega a `liquidaciones` las columnas `tarifa_manual`, `tarifa_motivo`, `valores_fijos` y `valores_origen`. Las aprobadas reciben sus valores fijos. No modifica migraciones anteriores.
 - Pruebas: `test/engine.golden.test.js` (motor, sin cambios de resultado) y los escenarios de vigencia (cambio hoy, ayer, mañana, día con llenado atrasado, "solo un día", cambio futuro, reabrir aprobada, otra sede, dos cambios el mismo día).
+
+### Etapa 1: tope y tarifa siempre desde las vigencias
+
+- `liq_zonas.paqueteo_minimo` ya no existe (migración 11). El tope y las tarifas de cada zona salen solo de `liq_zona_vigencias`, según la fecha consultada: celular, hoja, panel lateral, configuración, informe y copia entre sedes.
+- La hoja de un día pasado muestra el tope y las tarifas de ese día. Un cambio programado aparece en su fecha.
+- Prueba automática: `npm run test:vigencias` (requiere la base de datos del `.env` ya migrada). Cubre ayer, hoy, mañana, "solo un día", cambio futuro, un día llenado tarde, dos cambios el mismo día y una liquidación aprobada.
+- La gráfica de tendencia (pantalla e informe) parte del cero y usa la misma escala que sus marcas; las etiquetas de los días van en una fila aparte.
+
+## Ítems de servicio (Etapas 2 y 3)
+
+- Cada sede crea sus ítems en **Configuración → Tarifas**, con nombre, forma de pago, precio y fecha desde la que rige. Nada se crea solo ni se activa por el día o los festivos; el nombre es solo texto.
+- Formas de pago: **por paquete extra sobre el tope**, **por todos los paquetes** y **valor fijo por jornada**.
+- El mensajero marca los ítems que hizo hoy y escribe cuántos paquetes (los de valor fijo solo se marcan). Puede escoger varios.
+- Un paquete cuenta en un solo ítem. La suma de los ítems de paquete no puede pasar los paquetes gestionados. Lo que queda se paga como siempre (extras sobre el mínimo).
+- El precio lo pone el servidor: el vigente en la fecha de la liquidación. El liquidador puede poner un precio a mano, con motivo. Se guarda el origen (vigente o manual).
+- Cambiar un precio no toca días pasados ni liquidaciones aprobadas. Un ítem usado se desactiva, no se borra, y su forma de pago ya no cambia.
+- Migración 12: `liq_conceptos`, `liq_concepto_precios` (historial de precios) y `liq_liquidacion_conceptos` (lo escogido en cada liquidación, con su precio).
+- Pruebas: `npm test` (motor, incluye ítems), `npm run test:conceptos` (base de datos), `npm run smoke:servicios` (API, celular incluido).
+- Pendiente: el liquidador todavía no edita los ítems desde el panel lateral (solo por la API), y el informe, el Excel y el impreso suman el total de ítems pero no muestran el detalle por ítem.

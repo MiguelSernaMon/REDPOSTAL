@@ -25,10 +25,12 @@ async function own(req, res) {
 
 // ---------- Configuración ----------
 r.get('/config', async (req, res) => {
-  const p = [];
+  const p = [T.today()];
   const [{ rows: operadores }, { rows: zonas }, { rows: tarifas }, { rows: sedes }, { rows: extras }] = await Promise.all([
     q(`SELECT id, codigo, nombre, orden, active FROM liq_operadores ORDER BY active DESC, orden, id`),
-    q(`SELECT z.*, s.nombre AS sede FROM liq_zonas z JOIN sedes s ON s.id=z.sede_id
+    q(`SELECT z.*, s.nombre AS sede, v.paqueteo_minimo, v.tarifa_estandar, v.tarifa_prioritario FROM liq_zonas z JOIN sedes s ON s.id=z.sede_id
+       LEFT JOIN LATERAL (SELECT paqueteo_minimo, tarifa_estandar, tarifa_prioritario FROM liq_zona_vigencias w
+         WHERE w.zona_id=z.id AND w.vigente_desde <= $1 AND (w.hasta IS NULL OR w.hasta >= $1) ORDER BY w.vigente_desde DESC, w.id DESC LIMIT 1) v ON TRUE
        WHERE z.sede_id IS NOT NULL${sedeSql('z.sede_id', req.allowed, p)} ORDER BY z.active DESC, z.nombre`, p),
     q(`SELECT t.*, s.nombre AS sede, u.full_name AS autor FROM liq_tarifas t JOIN sedes s ON s.id=t.sede_id LEFT JOIN users u ON u.id=t.created_by
        WHERE true${sedeSql('t.sede_id', req.allowed, [])} ORDER BY t.sede_id, t.codigo, t.vigente_desde DESC`),
@@ -36,6 +38,15 @@ r.get('/config', async (req, res) => {
        FROM sedes s WHERE s.active${sedeSql('s.id', req.allowed, [])} ORDER BY s.nombre`),
     q(`SELECT * FROM liq_campos_extra WHERE active AND sede_id IS NOT NULL${sedeSql('sede_id', req.allowed, [])} ORDER BY sede_id, orden, id`),
   ]);
+  // Ítems de servicio de las sedes visibles: precio de hoy, usos y el historial de precios
+  const cp = [T.today()];
+  const { rows: conceptos } = await q(`SELECT c.id, c.sede_id, c.nombre, c.forma, c.active, s.nombre AS sede,
+      (SELECT p.valor FROM liq_concepto_precios p WHERE p.concepto_id=c.id AND p.vigente_desde <= $1 ORDER BY p.vigente_desde DESC, p.id DESC LIMIT 1) AS precio,
+      (SELECT count(*)::int FROM liq_liquidacion_conceptos x WHERE x.concepto_id=c.id) AS usos
+    FROM liq_conceptos c JOIN sedes s ON s.id=c.sede_id WHERE true${sedeSql('c.sede_id', req.allowed, cp)} ORDER BY c.sede_id, c.active DESC, c.nombre`, cp);
+  const { rows: precios } = await q(`SELECT p.concepto_id, p.valor, p.vigente_desde, p.motivo, u.full_name AS autor
+    FROM liq_concepto_precios p LEFT JOIN users u ON u.id=p.created_by ORDER BY p.concepto_id, p.vigente_desde DESC, p.id DESC`);
+  for (const c of conceptos) c.historial = precios.filter(p => p.concepto_id === c.id);
   const pv = [];
   const { rows: vigencias } = await q(`SELECT v.*, u.full_name AS autor FROM liq_zona_vigencias v JOIN liq_zonas z ON z.id=v.zona_id
     LEFT JOIN users u ON u.id=v.created_by WHERE z.sede_id IS NOT NULL${sedeSql('z.sede_id', req.allowed, pv)} ORDER BY v.zona_id, v.vigente_desde DESC, v.id DESC`, pv);
@@ -49,7 +60,7 @@ r.get('/config', async (req, res) => {
     vigentes[x.id] = await S.tarifasPara(T.today(), x.id);
   }
   res.json({
-    operadores, zonas, sedes, extras, tarifas, vigencias, operadores_sede: operadoresSede, tarifas_vigentes: vigentes,
+    operadores, zonas, sedes, extras, tarifas, vigencias, conceptos, operadores_sede: operadoresSede, tarifas_vigentes: vigentes,
     tipos_extra: S.TIPOS_EXTRA, campos_def: S.CAMPOS_DEF, tarifa_txt: S.TARIFA_TXT, tarifa_key: S.TARIFA_KEY,
     esquemas: Object.entries(S.ESQUEMAS).map(([k, v]) => ({ valor: k, ...v })), canales: S.CANALES,
   });
@@ -164,7 +175,7 @@ r.post('/zonas', async (req, res) => {
   if (!sede) return res.status(400).json({ error: 'Elige la sede de la zona' });
   if (!sedeDeCfg(req, res, sede)) return;
   try {
-    const { rows: [z] } = await q(`INSERT INTO liq_zonas (nombre, sede_id, paqueteo_minimo) VALUES ($1,$2,$3) RETURNING *`, [nombre.toUpperCase(), sede, min]);
+    const { rows: [z] } = await q(`INSERT INTO liq_zonas (nombre, sede_id) VALUES ($1,$2) RETURNING *`, [nombre.toUpperCase(), sede]);
     await S.sembrarVigencia(z.id, min, req.user.id);
     audit(req.user.id, 'liq_zona_creada', z); res.status(201).json(z);
   } catch (e) { if (e.code === '23505') return res.status(409).json({ error: 'Ya existe esa zona en esta sede' }); throw e; }
@@ -175,7 +186,8 @@ r.put('/zonas/:id', async (req, res) => {
   const { rows: [cur] } = await q(`SELECT * FROM liq_zonas WHERE id=$1`, [zid]);
   if (!cur || !canSede(req, cur.sede_id)) return res.status(403).json({ error: 'No puedes editar esta zona' });
   const b = req.body || {};
-  const nombre = s(b.nombre, 80) || cur.nombre, min = b.paqueteo_minimo === undefined ? cur.paqueteo_minimo : Number(b.paqueteo_minimo);
+  const hoyV = await S.zonaVigente(zid, T.today());
+  const nombre = s(b.nombre, 80) || cur.nombre, min = b.paqueteo_minimo === undefined ? (hoyV ? hoyV.paqueteo_minimo : NaN) : Number(b.paqueteo_minimo);
   // Ajustes de campos de la zona: null = igual a la sede; objeto con true/false por campo
   let campos = cur.campos;
   if (b.campos !== undefined) {
@@ -189,23 +201,55 @@ r.put('/zonas/:id', async (req, res) => {
   }
   if (!Number.isInteger(min) || min < 0 || min > 500) return res.status(400).json({ error: 'Mínimo de paquetes inválido' });
   try {
-    const { rows: [z] } = await q(`UPDATE liq_zonas SET nombre=$2, paqueteo_minimo=$3, active=$4, campos=$5, updated_at=now() WHERE id=$1 RETURNING *`,
-      [zid, nombre.toUpperCase(), min, b.active === undefined ? cur.active : b.active !== false, campos ? JSON.stringify(campos) : null]);
+    const { rows: [z] } = await q(`UPDATE liq_zonas SET nombre=$2, active=$3, campos=$4, updated_at=now() WHERE id=$1 RETURNING *`,
+      [zid, nombre.toUpperCase(), b.active === undefined ? cur.active : b.active !== false, campos ? JSON.stringify(campos) : null]);
     if (b.campos !== undefined) {
       const { rows } = await q(`SELECT id FROM liquidaciones WHERE zona_id=$1 AND estado IN ('EN_DILIGENCIAMIENTO','ENVIADA','OBSERVADA')`, [zid]);
       for (const x of rows) await S.recalcular(x.id);
     }
     // Un cambio de mínimo crea una vigencia desde hoy: no borra el valor anterior ni toca días pasados
     let aplicadas = 0;
-    const hoyV = await S.zonaVigente(zid, T.today());
     if (b.paqueteo_minimo !== undefined && (!hoyV || min !== hoyV.paqueteo_minimo)) {
       const c = await S.cambiarZona(zid, { paqueteo_minimo: min, tarifa_estandar: hoyV ? hoyV.tarifa_estandar : null,
         tarifa_prioritario: hoyV ? hoyV.tarifa_prioritario : null, cuando: 'desde_hoy', motivo: s(b.motivo, 200) }, req.user.id);
       aplicadas = c.recalculadas;
     }
-    audit(req.user.id, 'liq_zona_editada', { id: zid, antes: cur.paqueteo_minimo, despues: min, aplicadas });
-    res.json({ ...z, aplicadas });
+    audit(req.user.id, 'liq_zona_editada', { id: zid, antes: hoyV ? hoyV.paqueteo_minimo : null, despues: min, aplicadas });
+    res.json({ ...z, paqueteo_minimo: min, aplicadas });
   } catch (e) { if (e.code === '23505') return res.status(409).json({ error: 'Ya existe esa zona' }); throw e; }
+});
+
+// ---------- Ítems de servicio (tarifas creadas por la sede) ----------
+r.post('/conceptos', async (req, res) => {
+  const b = req.body || {}, sede = id(b.sede_id);
+  if (!sede) return res.status(400).json({ error: 'Elige la sede del ítem' });
+  if (!sedeDeCfg(req, res, sede)) return;
+  try { const c = await S.crearConcepto(sede, b, req.user.id); audit(req.user.id, 'liq_item_creado', c); res.status(201).json(c); }
+  catch (e) { fail(res, e); }
+});
+async function conceptoDe(req, res) {
+  const { rows: [c] } = await q(`SELECT * FROM liq_conceptos WHERE id=$1`, [id(req.params.id)]);
+  if (!c || !canSede(req, c.sede_id)) { res.status(404).json({ error: 'Ítem no encontrado' }); return null; }
+  return c;
+}
+r.put('/conceptos/:id', async (req, res) => {
+  const c = await conceptoDe(req, res); if (!c) return;
+  try { const x = await S.editarConcepto(c.id, req.body || {}); audit(req.user.id, 'liq_item_editado', { antes: c, despues: x }); res.json(x); }
+  catch (e) { fail(res, e); }
+});
+r.post('/conceptos/:id/precio', async (req, res) => {
+  const c = await conceptoDe(req, res); if (!c) return;
+  try { const x = await S.cambiarPrecioConcepto(c.id, req.body || {}, req.user.id); audit(req.user.id, 'liq_item_precio', { id: c.id, ...x }); res.json(x); }
+  catch (e) { fail(res, e); }
+});
+// El liquidador escoge o corrige los ítems de una liquidación (puede poner precio a mano con motivo)
+r.put('/:id/servicios', async (req, res) => {
+  const x = await own(req, res); if (!x) return;
+  try {
+    const l = await S.asignarConceptos(x.id, (req.body || {}).items, { userId: req.user.id, origen: 'liquidador' });
+    audit(req.user.id, 'liq_servicios', { id: x.id });
+    res.json(l);
+  } catch (e) { fail(res, e); }
 });
 
 // ---------- Campos personalizados ----------
@@ -384,7 +428,7 @@ r.get('/:id', async (req, res) => {
   const l = await S.recalcular(x.id);
   const { rows: hist } = await q(`SELECT a.action, a.detail, a.created_at, u.full_name FROM audit_log a LEFT JOIN users u ON u.id=a.user_id
     WHERE a.action LIKE 'liq_%' AND $1 IN (a.detail->>'id', a.detail->>'liquidacion_id') ORDER BY a.id DESC LIMIT 20`, [String(x.id)]);
-  res.json({ ...l, cambios: await S.cambios(x.id), esquema_txt: S.ESQUEMAS[l.esquema].etiqueta, lleva_zona: S.ESQUEMAS[l.esquema].llevaZona, zonas: await S.zonasPara(l.sede_id), historial: hist,
+  res.json({ ...l, cambios: await S.cambios(x.id), esquema_txt: S.ESQUEMAS[l.esquema].etiqueta, lleva_zona: S.ESQUEMAS[l.esquema].llevaZona, zonas: await S.zonasPara(l.sede_id, l.fecha), historial: hist,
     settings: { empresa: (await getSettings()).empresa } });
 });
 

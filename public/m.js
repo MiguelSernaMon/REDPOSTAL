@@ -46,7 +46,7 @@
     var h = ME.hoy, html = '';
     if (!h.laboral) html = '<div class="banner b-info">' + ic('info') + '<span>Hoy ' + (h.festivo ? 'es festivo (' + esc(h.festivo) + ')' : 'no es día laboral') + '. Si vas a operar, igual diligencia la inspección.</span></div>';
     else if (h.hora > h.hora_limite) html = '<div class="banner b-warn">' + ic('clock') + '<span>Ya pasó la hora límite (' + h12(h.hora_limite) + '). Envíala ya: quedará registrada como tardía.</span></div>';
-    else html = '<div class="banner b-info">' + ic('info') + '<span>Revisa tu moto antes de salir y envía antes de las <b>' + h12(h.hora_limite) + '</b>.</span></div>';
+    else html = '<div class="banner b-info">' + ic('info') + '<span>Revisa tu moto antes de salir y envía antes de las <b>' + h12(h.hora_limite) + '</b></span></div>';
     $('status').innerHTML = html;
   }
 
@@ -410,7 +410,7 @@
       if (!liqLoaded) {
         liqLoaded = true;
         $('liq').innerHTML = '<div class="card"><p class="muted">Cargando liquidación…</p></div>';
-        var sc = document.createElement('script'); sc.src = '/liq-m.js?v=10';
+        var sc = document.createElement('script'); sc.src = '/liq-m.js?v=12';
         sc.onerror = function () { liqLoaded = false; $('liq').innerHTML = '<div class="banner b-bad">No se pudo cargar. Revisa tu conexión.</div>'; };
         document.body.appendChild(sc);
       } else if (window.LIQ_M) window.LIQ_M.show();

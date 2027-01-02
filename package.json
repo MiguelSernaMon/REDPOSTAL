@@ -7,8 +7,11 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "test": "node --test test/engine.golden.test.js",
-    "contrast": "node scripts/check-contrast.js"
+    "test": "node --test test/engine.golden.test.js test/conceptos.test.js",
+    "contrast": "node scripts/check-contrast.js",
+    "test:vigencias": "node scripts/test-vigencias.js",
+    "test:conceptos": "node scripts/test-conceptos.js",
+    "smoke:servicios": "node scripts/smoke-servicios.mjs"
   },
   "engines": {
     "node": ">=20"

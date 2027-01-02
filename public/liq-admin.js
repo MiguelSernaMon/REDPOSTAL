@@ -1539,6 +1539,7 @@
           <button class="btn sm sec" data-tk="${k}">Cambiar</button>
           ${hist.length > 1 ? `<details><summary class="small">Historial (${hist.length})</summary><ul class="list small">${hist.map(t => `<li><span>${pesos(t.valor)}</span><span class="muted">${fF(t.vigente_desde)}${t.autor ? ', ' + esc(t.autor.split(' ')[0]) : ''}</span></li>`).join('')}</ul></details>` : ''}
         </article>`; }).join('')}</div>`;
+    const itemsBox = document.createElement('div'); box.appendChild(itemsBox); cfgItems(c, sd, itemsBox);
     box.querySelectorAll('[data-tk]').forEach(bt => bt.onclick = () => {
       const k = bt.dataset.tk, actual = vig[c.tarifa_key[k]];
       const b = modal(`<h2>${I(ICON[k], 'ic-lg')} ${esc(c.tarifa_txt[k])}</h2><p class="muted small" style="margin-top:calc(-1 * var(--s2))">Sede: <b>${esc(sd.nombre)}</b></p><form id="tfm"><div class="fgrid">
@@ -1558,6 +1559,102 @@
         if (!ok) return;
         try { const r = await api('POST', '/api/admin/liq/tarifas', { sede_id: sd.id, codigo: k, valor: val, vigente_desde: desde }); closeModal(); toast(`Tarifa guardada${r.recalculadas ? `, ${r.recalculadas} recalculadas` : ''}`, 3500); S.cfgTab = 'tarifas'; config(); } catch (er) { toast(er.message); }
       };
+    });
+  }
+
+  // ---------- Ítems de servicio: los crea la sede con su nombre y precio; el mensajero los escoge ----------
+  const FORMA_TXT = { EXTRA_SOBRE_TOPE: 'Por paquete extra sobre el tope', TODOS_PAQUETES: 'Por todos los paquetes', FIJA_JORNADA: 'Valor fijo por jornada' };
+  const formaSelect = (val, disabled) => `<select name="forma" ${disabled ? 'disabled' : ''}>${Object.entries(FORMA_TXT).map(([k, t]) => `<option value="${k}" ${k === val ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
+  const recargaItems = async () => { await loadCfg(true); S.cfgTab = 'tarifas'; config(); };
+  function cfgItems(c, sd, box) {
+    const items = (c.conceptos || []).filter(x => x.sede_id === sd.id);
+    box.innerHTML = `<div class="cfgh" style="margin-top:var(--s5)"><h2>Ítems de servicio de ${esc(sd.nombre)}</h2>
+      <p>Tarifas que crea la sede con su nombre y su precio. El mensajero las escoge a mano y escribe cuántos hizo. Ningún ítem se aplica solo por el día. Un ítem usado no se borra: se desactiva.</p></div>
+      <div class="actions"><button class="btn" id="itNew">Nuevo ítem</button></div>
+      ${items.length ? `<div class="tgrid">${items.map(x => `<article class="tcard ${x.active ? '' : 'off'}"><h3>${esc(x.nombre)}</h3>
+        <div class="tv">${x.precio != null ? pesos(x.precio) : 'Sin precio'}</div>
+        <small class="muted">${FORMA_TXT[x.forma]} · ${x.usos} uso(s)${x.active ? '' : ' · Desactivado'}</small>
+        <div class="actions"><button class="btn sm sec" data-itp="${x.id}">Cambiar precio</button><button class="btn sm sec" data-ite="${x.id}">Editar</button><button class="btn sm sec" data-itv="${x.id}">${x.active ? 'Desactivar' : 'Activar'}</button></div>
+        ${(x.historial || []).length > 1 ? `<details><summary class="small">Historial de precios (${x.historial.length})</summary><ul class="list small">${x.historial.map(h => `<li><span>${pesos(h.valor)}</span><span class="muted">${fF(h.vigente_desde)}${h.autor ? ' · ' + esc(h.autor) : ''}${h.motivo ? ' · ' + esc(h.motivo) : ''}</span></li>`).join('')}</ul></details>` : ''}
+      </article>`).join('')}</div>` : '<p class="muted small">Esta sede aún no tiene ítems de servicio.</p>'}`;
+
+    box.querySelector('#itNew').onclick = () => {
+      const hoy = A.meta().hoy.date;
+      const b = modal(`<h2>Nuevo ítem de servicio</h2><p class="muted small" style="margin-top:calc(-1 * var(--s2))">Sede: <b>${esc(sd.nombre)}</b></p><form id="itf"><div class="fgrid">
+        <label class="f"><span>Nombre</span><input type="text" name="nombre" maxlength="60" required autofocus></label>
+        <label class="f"><span>Forma de pago</span>${formaSelect('TODOS_PAQUETES', false)}</label>
+        <label class="f"><span>Precio</span><input type="text" inputmode="numeric" name="precio" required></label>
+        <label class="f"><span>Rige desde</span><input type="date" name="vigente_desde" value="${hoy}" required></label></div>
+        <div class="actions"><button type="button" class="btn sec" id="itc">Cancelar</button><button class="btn">Revisar</button></div></form>`);
+      const pr = b.querySelector('[name=precio]'); pr.oninput = () => { const n = parseNum(pr.value); if (!isNaN(n) && n >= 1000) pr.value = miles(n); };
+      b.querySelector('#itc').onclick = closeModal;
+      b.querySelector('#itf').onsubmit = async e => {
+        e.preventDefault();
+        const f = e.target, nombre = f.nombre.value.trim(), precio = parseNum(f.precio.value), forma = f.forma.value, desde = f.vigente_desde.value;
+        if (!nombre) return toast('Escribe el nombre del ítem');
+        if (isNaN(precio) || precio < 1) return toast('Escribe un precio mayor que 0');
+        const ok = await ask({ tone: 'warn', title: `¿Crear el ítem "${nombre}"?`,
+          message: `Sede: ${sd.nombre}. Forma: ${FORMA_TXT[forma]}. Precio: ${pesos(precio)}. Rige desde: ${fF(desde)}.`, confirmText: 'Sí, crear' });
+        if (!ok) return;
+        try { await api('POST', '/api/admin/liq/conceptos', { sede_id: sd.id, nombre, forma, precio, vigente_desde: desde }); closeModal(); toast('Ítem creado'); await recargaItems(); }
+        catch (er) { toast(er.message); }
+      };
+    };
+
+    box.querySelectorAll('[data-itp]').forEach(bt => bt.onclick = () => {
+      const x = items.find(i => i.id === Number(bt.dataset.itp)), hoy = A.meta().hoy.date;
+      const b = modal(`<h2>Cambiar precio: ${esc(x.nombre)}</h2><p class="muted small" style="margin-top:calc(-1 * var(--s2))">Sede: <b>${esc(sd.nombre)}</b>. Precio actual: <b>${x.precio != null ? pesos(x.precio) : 'sin precio'}</b></p>
+        <form id="itpf"><div class="fgrid">
+        <label class="f"><span>Nuevo precio</span><input type="text" inputmode="numeric" name="valor" required autofocus></label>
+        <label class="f"><span>Rige</span><select name="cuando"><option value="desde_hoy">Desde hoy en adelante</option><option value="desde_fecha">Desde una fecha futura</option></select></label>
+        <label class="f"><span>Fecha (solo si es futura)</span><input type="date" name="fecha" value="${sumaDias(hoy, 1)}"></label>
+        <label class="f"><span>Motivo (opcional)</span><input type="text" name="motivo" maxlength="200"></label></div>
+        <p class="small muted">Las liquidaciones abiertas que usan este ítem desde esa fecha toman el precio nuevo. Las aprobadas no cambian.</p>
+        <div class="actions"><button type="button" class="btn sec" id="itpc">Cancelar</button><button class="btn">Revisar cambio</button></div></form>`);
+      const v = b.querySelector('[name=valor]'); v.oninput = () => { const n = parseNum(v.value); if (!isNaN(n) && n >= 1000) v.value = miles(n); };
+      b.querySelector('#itpc').onclick = closeModal;
+      b.querySelector('#itpf').onsubmit = async e => {
+        e.preventDefault();
+        const f = e.target, val = parseNum(f.valor.value), cuando = f.cuando.value, fecha = f.fecha.value, motivo = f.motivo.value.trim();
+        if (isNaN(val) || val < 1) return toast('Escribe un precio mayor que 0');
+        if (cuando === 'desde_fecha' && fecha <= hoy) return toast('La fecha futura debe ser posterior a hoy');
+        const rige = cuando === 'desde_hoy' ? 'desde hoy' : 'desde ' + fF(fecha);
+        const ok = await ask({ tone: 'warn', title: `¿Cambiar el precio de "${x.nombre}"?`,
+          message: `Sede: ${sd.nombre}. Precio anterior: ${x.precio != null ? pesos(x.precio) : 'sin precio'}. Precio nuevo: ${pesos(val)}. Rige ${rige}.`, confirmText: 'Sí, cambiar precio' });
+        if (!ok) return;
+        try {
+          const r = await api('POST', `/api/admin/liq/conceptos/${x.id}/precio`, { valor: val, cuando, fecha: cuando === 'desde_fecha' ? fecha : undefined, motivo });
+          closeModal(); toast(`Precio guardado${r.recalculadas ? `, ${r.recalculadas} liquidaciones recalculadas` : ''}`); await recargaItems();
+        } catch (er) { toast(er.message); }
+      };
+    });
+
+    box.querySelectorAll('[data-ite]').forEach(bt => bt.onclick = () => {
+      const x = items.find(i => i.id === Number(bt.dataset.ite));
+      const b = modal(`<h2>Editar ítem</h2><form id="iteF"><div class="fgrid">
+        <label class="f"><span>Nombre</span><input type="text" name="nombre" maxlength="60" required value="${esc(x.nombre)}"></label>
+        <label class="f"><span>Forma de pago</span>${formaSelect(x.forma, x.usos > 0)}</label></div>
+        ${x.usos > 0 ? '<p class="small muted">Este ítem ya se usó: su forma de pago no se cambia. Si necesitas otra, desactívalo y crea uno nuevo.</p>' : ''}
+        <div class="actions"><button type="button" class="btn sec" id="itec">Cancelar</button><button class="btn">Guardar</button></div></form>`);
+      b.querySelector('#itec').onclick = closeModal;
+      b.querySelector('#iteF').onsubmit = async e => {
+        e.preventDefault();
+        const f = e.target, nombre = f.nombre.value.trim(), forma = f.forma.value, body = { nombre };
+        if (!nombre) return toast('Escribe el nombre del ítem');
+        if (forma !== x.forma && x.usos === 0) body.forma = forma;
+        try { await api('PUT', `/api/admin/liq/conceptos/${x.id}`, body); closeModal(); toast('Ítem guardado'); await recargaItems(); }
+        catch (er) { toast(er.message); }
+      };
+    });
+
+    box.querySelectorAll('[data-itv]').forEach(bt => bt.onclick = async () => {
+      const x = items.find(i => i.id === Number(bt.dataset.itv));
+      const activar = !x.active;
+      const ok = await ask({ tone: activar ? 'info' : 'warn', title: `¿${activar ? 'Activar' : 'Desactivar'} "${x.nombre}"?`,
+        message: activar ? 'Volverá a aparecer para los mensajeros de esta sede.' : 'Los mensajeros ya no lo podrán escoger. Las liquidaciones que lo tienen guardado no cambian.', confirmText: activar ? 'Sí, activar' : 'Sí, desactivar' });
+      if (!ok) return;
+      try { await api('PUT', `/api/admin/liq/conceptos/${x.id}`, { active: activar }); toast(activar ? 'Ítem activado' : 'Ítem desactivado'); await recargaItems(); }
+      catch (er) { toast(er.message); }
     });
   }
 
@@ -1600,7 +1697,7 @@
       <div class="card hcard"><div class="hbig"><input type="time" id="hc" value="${sd.hora_corte}"><span>Hoy: enviadas después de las <b id="hcTxt">${h12(sd.hora_corte)}</b> son tarde.</span></div></div>`;
     $('hc').onchange = async e => {
       const nueva = e.target.value, antes = sd.hora_corte;
-      const ok = await ask({ tone: 'warn', title: `¿Cambiar la hora de corte de ${sd.nombre}?`, message: `Sede: ${sd.nombre}. Pasa de ${h12(antes)} a ${h12(nueva)}. Solo afecta a esta sede.`, confirmText: 'Sí, cambiar' });
+      const ok = await ask({ tone: 'warn', title: `¿Cambiar la hora de corte de ${sd.nombre}?`, message: `Sede: ${sd.nombre}. Cambia de ${h12(antes)} a ${h12(nueva)}; solo afecta a esta sede.`, confirmText: 'Sí, cambiar' });
       if (!ok) { e.target.value = antes; return; }
       try { await api('PUT', `/api/admin/liq/sedes/${sd.id}/hora-corte`, { hora_corte: nueva }); sd.hora_corte = nueva; $('hcTxt').textContent = h12(nueva); toast('Hora de corte guardada'); } catch (er) { e.target.value = antes; toast(er.message); }
     };

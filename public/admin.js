@@ -164,7 +164,7 @@
   let liqScript = null;
   function liquidacion(view) {
     if (!liqScript) liqScript = new Promise((res, rej) => {
-      const sc = document.createElement('script'); sc.src = '/liq-admin.js?v=15';
+      const sc = document.createElement('script'); sc.src = '/liq-admin.js?v=17';
       sc.onload = res; sc.onerror = () => { liqScript = null; rej(new Error('No se pudo cargar el módulo de liquidación')); };
       document.body.appendChild(sc);
     });
@@ -234,7 +234,7 @@
     const accBar = acc.length
       ? `<div class="acc-bar" role="group" aria-label="Pendientes de hoy">${acc.map(a => `<button type="button" class="acc-btn tone-${a.tone}" data-acc="${a.key}" aria-expanded="false" aria-controls="accLista"><b>${a.n}</b> ${esc(a.txt)}</button>`).join('')}</div><div id="accLista" class="acc-lista hidden"></div>`
       : `<p class="acc-ok">${I('circle-check')}<b>Todo al día</b></p>`;
-    const plazoTxt = plazo.length ? `<p class="small muted">${plazo.length} ${plural(plazo.length, 'mensajero tiene', 'mensajeros tienen')} plazo hasta las ${[...new Set(plazo.map(p => h12(p.hora_limite)))].join(' / ')}.</p>` : '';
+    const plazoTxt = plazo.length ? `<p class="small muted">${plazo.length} ${plural(plazo.length, 'mensajero tiene', 'mensajeros tienen')} plazo hasta las ${[...new Set(plazo.map(p => h12(p.hora_limite)))].join(' / ')}</p>` : '';
 
     // ---- Bloque 2: ¿cómo va la operación?
     const cmp = (c, f) => {

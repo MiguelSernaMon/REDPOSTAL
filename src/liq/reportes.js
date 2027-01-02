@@ -33,7 +33,7 @@ async function hoja(sedeId, fecha) {
   const settings = await S.ajustesSede(sedeId);
   const opsRaw = await S.operadoresSede(sedeId, sede.campos);
   const ops = opsRaw.map(o => ({ id: o.id, codigo: o.codigo, nombre: o.nombre, campos: S.opCampos(o, sede.campos) }));
-  const zonas = await S.zonasPara(sedeId);
+  const zonas = await S.zonasPara(sedeId, fecha);
   const { rows: zc } = await q(`SELECT id, campos FROM liq_zonas WHERE campos IS NOT NULL`);
   // Campos efectivos por zona: lo de la sede con los ajustes de la zona
   const camposZona = zid => {
